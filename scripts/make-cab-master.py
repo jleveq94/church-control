@@ -10,7 +10,7 @@ components = [
    'config': {'host': '10.10.10.33', 'port': 4998, 'model': 'itach-ip2cc', 'pollSeconds': 5, 'sequenceStep': 3, 'restoreOnReconnect': True,
               'relays': [relay('Stage rack (not EN4 or DMX splitters)', True), relay('Spare', False), relay('Spare', False)], 'irCommands': [], 'serialCommands': []}},
   {'id': 'Lights', 'type': 'block:obsidian-netron-en4', 'label': 'Lighting: Obsidian EN4 (sACN)', 'access': 'external',
-   'config': {'host': '', 'port': 5568, 'firstUniverse': 1, 'universes': 1, 'channels': 48, 'scenes': 12, 'priority': 50, 'fps': 30, 'sourceName': 'Church Control CAB'}},
+   'config': {'host': '', 'port': 5568, 'nicAddress': '10.20.20.31', 'firstUniverse': 1, 'universes': 1, 'channels': 48, 'scenes': 12, 'priority': 50, 'fps': 30, 'sourceName': 'Church Control CAB'}},
   {'id': 'System', 'type': 'custom', 'label': 'Whole-system power buttons', 'access': 'external',
    'config': {'controls': [{'name': 'power_on', 'type': 'trigger'}, {'name': 'power_off', 'type': 'trigger'}]}},
 ]

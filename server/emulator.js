@@ -33,7 +33,7 @@ const SIMS = {
   // sACN goes to a simulated node on this computer instead of the network, so emulating never lights a real rig.
   'block:obsidian-netron-en4': {
     key: () => 'sacn',
-    start: async () => { const f = await fakeSacnNode(); return { fake: f, conn: { host: '127.0.0.1', port: f.port } }; },
+    start: async () => { const f = await fakeSacnNode(); return { fake: f, conn: { host: '127.0.0.1', port: f.port, nicAddress: '' } }; },
   },
   'block:pjlink-projector': {
     key: c => `pj:${c.config?.password || ''}`,

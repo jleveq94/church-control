@@ -23,11 +23,12 @@ export const block = {
   name: 'Obsidian NETRON EN4 (sACN lighting)',
   manufacturer: 'Obsidian Control Systems',
   category: 'Lighting',
-  version: '1.0.0',
+  version: '1.1.0',
   prefix: 'Lights',
   description: 'Lighting levels and scenes sent over sACN to an Obsidian NETRON EN4 (or any sACN node). Low priority, so Lightkey or a console takes over when it runs.',
-  notes: 'In the EN4 web page (or NETRON Manager), set each DMX port to sACN and to the universe numbers below, and set merge to sACN priority. Leave the IP address blank to send multicast (best when Lightkey also sends multicast), or enter the EN4 address to send to it directly. Set Lightkey\'s sACN output priority above this block\'s priority (Lightkey uses 100). Channels are 0–100 %.',
+  notes: 'In the EN4 web page (or NETRON Manager), set each DMX port to sACN and to the universe numbers below, and set merge to sACN priority. Set "Lighting NIC address" to this Mac\'s address on the lighting VLAN. Leave the IP address blank to send multicast (best when Lightkey also sends multicast), or enter the EN4 address to send to it directly. Set Lightkey\'s sACN output priority above this block\'s priority (Lightkey uses 100). Channels are 0–100 %.',
   settings: [
+    { key: 'nicAddress', label: 'Lighting NIC address (this Mac)', type: 'string', default: '', hint: 'The Mac mini\'s own address on the lighting VLAN, e.g. 10.20.20.31. sACN is sent and listened for on that port. Blank = the control port.' },
     { key: 'firstUniverse', label: 'First universe', type: 'int', default: 1, min: 1, max: 63999 },
     { key: 'universes', label: 'Universes (EN4 ports used)', type: 'int', default: 1, min: 1, max: 4 },
     { key: 'channels', label: 'Channels per universe on panels', type: 'int', default: 48, min: 1, max: 512, hint: 'How many channel faders to make. Scenes still store all 512.' },
@@ -185,7 +186,7 @@ export function create(api) {
     if (go !== wasSending) {
       wasSending = go;
       api.update('sending', go);
-      api.status(go ? `Sending universe ${unis.join(', ')} to ${s.host || 'multicast'} at priority ${priority}` : (api.get('hand_over') ? 'Handed over: not sending' : 'Console is sending: handed over'), true);
+      api.status(go ? `Sending universe ${unis.join(', ')} to ${s.host || 'multicast'}${s.nicAddress ? ` from ${s.nicAddress}` : ''} at priority ${priority}` : (api.get('hand_over') ? 'Handed over: not sending' : 'Console is sending: handed over'), true);
     }
   }
 
@@ -215,7 +216,7 @@ export function create(api) {
   return {
     start() {
       sock = api.udp({
-        bind: SACN_PORT, multicast: unis.map(multicastFor),
+        bind: SACN_PORT, multicast: unis.map(multicastFor), iface: s.nicAddress || undefined,
         onMessage(m) {
           const p = parse(m);
           if (!p || p.cid === st.cid || !unis.includes(p.universe)) return;

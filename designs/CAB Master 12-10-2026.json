@@ -76,6 +76,7 @@
       "config": {
         "host": "",
         "port": 5568,
+        "nicAddress": "10.20.20.31",
         "firstUniverse": 1,
         "universes": 1,
         "channels": 48,

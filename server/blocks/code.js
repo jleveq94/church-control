@@ -56,8 +56,10 @@ export function codeDriver(mod, origin) {
         // Survives redeploys and restarts (kept in state.json). Call save() after changing it.
         store: ctx.state || {},
         save() { ctx.persist?.(); },
-        // A UDP socket. bind: local port to listen on (0 = any); multicast: groups to join; onMessage(buf, rinfo).
-        udp({ bind = 0, multicast = [], reuse = true, onMessage } = {}) {
+        // A UDP socket. bind: local port to listen on (0 = any); multicast: groups to join; iface: the local
+        // address (NIC) to send multicast from and join groups on, e.g. a lighting-VLAN port; onMessage(buf, rinfo).
+        udp({ bind = 0, multicast = [], reuse = true, iface, onMessage } = {}) {
+          const nic = iface || ctx.localAddress || undefined;
           const s = dgram.createSocket({ type: 'udp4', reuseAddr: reuse });
           let closed = false;
           const conn = {
@@ -66,9 +68,9 @@ export function codeDriver(mod, origin) {
           };
           s.on('error', e => api.update('last_error', `UDP: ${e.message}`));
           if (onMessage) s.on('message', (m, r) => { try { onMessage(m, r); } catch (e) { api.error(e.message); } });
-          s.bind({ port: bind, address: bind ? undefined : (ctx.localAddress || undefined) }, () => {
-            try { s.setMulticastTTL(8); if (ctx.localAddress) s.setMulticastInterface(ctx.localAddress); } catch {}
-            for (const g of multicast) { try { s.addMembership(g, ctx.localAddress || undefined); } catch (e) { api.log(`could not join ${g}: ${e.message}`); } }
+          s.bind({ port: bind, address: bind ? undefined : nic }, () => {
+            try { s.setMulticastTTL(8); if (nic) s.setMulticastInterface(nic); } catch (e) { api.log(`multicast interface ${nic}: ${e.message}`); }
+            for (const g of multicast) { try { s.addMembership(g, nic); } catch (e) { api.log(`could not join ${g}: ${e.message}`); } }
           });
           sockets.add(conn);
           return conn;

@@ -340,11 +340,11 @@ ok(await waitFor(() => node.out[1][0] === 255 && node.out[1][1] === 128 && val('
 wsSend({ t: 'set', addr: 'EN4.master', value: 50 });
 ok(await waitFor(() => node.out[1][0] === 128), 'the master scales the output');
 wsSend({ t: 'set', addr: 'EN4.master', value: 100 });
-// A console (Lightkey) at priority 100 sending to this computer: the block hands over, then comes back.
+// A console (Lightkey) at priority 100 sending multicast (the sACN default; every listener on 5568 gets it): the block hands over, then comes back.
 const { packet } = await import(path.join(ROOT, 'blocks/examples/obsidian-netron-en4.ccblock.js'));
 const lk = dgram.createSocket('udp4'), lkData = Buffer.alloc(512, 0); lkData[0] = 10;
 let lkSeq = 0;
-const lkSend = (term = false) => { const p = packet({ cid: Buffer.alloc(16, 7), name: 'Lightkey', priority: 100, seq: lkSeq++, universe: 1, data: lkData, terminated: term }); lk.send(p, 5568, '127.0.0.1'); lk.send(p, node.port, '127.0.0.1'); };
+const lkSend = (term = false) => { const p = packet({ cid: Buffer.alloc(16, 7), name: 'Lightkey', priority: 100, seq: lkSeq++, universe: 1, data: lkData, terminated: term }); lk.send(p, 5568, '239.255.0.1'); lk.send(p, node.port, '127.0.0.1'); };
 const lkTimer = setInterval(lkSend, 100);
 ok(await waitFor(() => val('EN4.console_active') === true && String(val('EN4.console_name')).includes('Lightkey'), 3000), 'a console sending sACN is seen ("Lightkey (priority 100)")');
 ok(await waitFor(() => val('EN4.sending') === false && node.out[1][0] === 10, 3000), 'auto hand over: the block stops sending and the console has the rig');
