@@ -37,23 +37,35 @@ const LOGIC_PINS = {
 };
 
 // ---------- library ----------
+// The library is a tree of folders. A folder has `items`, sub-`folders`, or both.
 function library() {
-  const groups = [
-    { name: 'Dante I/O', items: ['input', 'output'].map(k => ({ type: `dsp-${k}`, label: DSP_KINDS[k].label, desc: DSP_KINDS[k].description })) },
-    { name: 'Audio processing', items: ['channel', 'mixer', 'router', 'gain', 'peq', 'comp', 'gate', 'limiter', 'delay', 'automix', 'meter', 'siggen'].map(k => ({ type: `dsp-${k}`, label: DSP_KINDS[k].label, desc: DSP_KINDS[k].description })) },
+  const dsp = keys => keys.map(k => ({ type: `dsp-${k}`, label: DSP_KINDS[k].label, desc: DSP_KINDS[k].description }));
+  const imported = Object.entries(api.drivers.filter(d => d.group === 'imported').reduce((acc, d) => { (acc[d.category || 'Other'] ||= []).push(d); return acc; }, {}))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([cat, list]) => ({ name: cat, items: list.map(d => ({ type: d.type, label: d.label, desc: `${d.manufacturer ? d.manufacturer + ' · ' : ''}v${d.version}. ${d.description || ''}` })) }));
+  return [
+    { name: 'Audio', folders: [
+      { name: 'Dante I/O', items: dsp(['input', 'output']) },
+      { name: 'Mixing & routing', items: dsp(['channel', 'mixer', 'router', 'gain', 'automix']) },
+      { name: 'EQ & dynamics', items: dsp(['peq', 'comp', 'gate', 'limiter']) },
+      { name: 'Delay & utilities', items: dsp(['delay', 'meter', 'siggen']) },
+    ] },
     { name: 'Control', items: [
       { type: 'custom', label: 'Custom controls', desc: 'Your own buttons, faders and values: virtual devices and panel-only state.' },
       { type: 'snapshot-bank', label: 'Snapshot bank', desc: 'Save and recall the controls you add to it, with ramp times.' },
     ] },
     { name: 'Logic', items: Object.entries(LOGIC_LABELS).map(([kind, label]) => ({ type: 'logic', config: { kind }, label, desc: `Logic: ${label.toLowerCase()}. Wire controls into and out of it.` })) },
-    { name: 'Devices', items: api.drivers.filter(d => !d.group && !['custom', 'snapshot-bank', 'logic'].includes(d.type)).map(d => ({ type: d.type, label: d.label, desc: d.description })) },
-    ...Object.entries(api.drivers.filter(d => d.group === 'imported').reduce((acc, d) => { (acc[d.category || 'Imported'] ||= []).push(d); return acc; }, {}))
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([cat, list]) => ({ name: `Imported · ${cat}`, items: list.map(d => ({ type: d.type, label: d.label, desc: `${d.manufacturer ? d.manufacturer + ' · ' : ''}v${d.version}. ${d.description || ''}` })) })),
+    { name: 'Devices', folders: [
+      { name: 'Generic', items: api.drivers.filter(d => !d.group && !['custom', 'snapshot-bank', 'logic'].includes(d.type)).map(d => ({ type: d.type, label: d.label, desc: d.description })) },
+      ...imported,
+    ] },
     { name: 'Panels', items: [{ type: 'station', label: 'Panel station', desc: 'One per physical screen (iPad, TSW). Gets a permanent URL.' }] },
   ];
-  return groups;
 }
+// Which library folders are open, remembered between visits. Top-level folders start open.
+const libOpen = (() => { try { return JSON.parse(localStorage.getItem('cc-lib-open')) || {}; } catch { return {}; } })();
+function libIsOpen(path, depth) { return path in libOpen ? libOpen[path] : depth === 0; }
+function libSetOpen(path, v) { libOpen[path] = v; localStorage.setItem('cc-lib-open', JSON.stringify(libOpen)); }
 
 // ---------- model helpers ----------
 function catOf(type) {
@@ -636,19 +648,33 @@ export function renderSchematic(main, theApi) {
   const paintLib = () => {
     libList.innerHTML = '';
     const q = libSearch.toLowerCase();
-    for (const g of library()) {
-      const items = g.items.filter(i => !q || i.label.toLowerCase().includes(q) || (i.desc || '').toLowerCase().includes(q));
-      if (!items.length) continue;
-      libList.append(h('div', { class: 'lib-group' }, g.name));
-      for (const it of items) {
-        const color = CAT[catOf(it.type === 'station' ? 'station' : it.type)].color;
-        const row = h('div', { class: 'lib-item', draggable: true, title: it.desc || '',
-          ondragstart: e => { e.dataTransfer.setData('application/x-cc-item', JSON.stringify(it)); e.dataTransfer.effectAllowed = 'copy'; },
-          ondblclick: () => { const r = svgEl.getBoundingClientRect(); createAt(it, (r.width / 2 - view.x) / view.z - W / 2, (r.height / 2 - view.y) / view.z - 40); } },
-          h('span', { class: 'lib-swatch', style: { background: color } }), it.label);
-        libList.append(row);
-      }
-    }
+    const match = i => !q || i.label.toLowerCase().includes(q) || (i.desc || '').toLowerCase().includes(q);
+    const itemRow = it => {
+      const color = CAT[catOf(it.type === 'station' ? 'station' : it.type)].color;
+      return h('div', { class: 'lib-item', draggable: true, title: it.desc || '',
+        ondragstart: e => { e.dataTransfer.setData('application/x-cc-item', JSON.stringify(it)); e.dataTransfer.effectAllowed = 'copy'; },
+        ondblclick: () => { const r = svgEl.getBoundingClientRect(); createAt(it, (r.width / 2 - view.x) / view.z - W / 2, (r.height / 2 - view.y) / view.z - 40); } },
+        h('span', { class: 'lib-swatch', style: { background: color } }), it.label);
+    };
+    // Returns the folder element, or null when nothing in it matches the search.
+    const folder = (f, path, depth) => {
+      const items = (f.items || []).filter(match);
+      const subs = (f.folders || []).map(sf => folder(sf, `${path}/${sf.name}`, depth + 1)).filter(Boolean);
+      if (!items.length && !subs.length) return null;
+      const count = items.length + subs.reduce((n, el) => n + Number(el.dataset.count), 0);
+      const open = q ? true : libIsOpen(path, depth);
+      const body = h('div', { class: 'lib-folder-body', style: { display: open ? '' : 'none' } }, ...subs, ...items.map(itemRow));
+      const head = h('div', { class: `lib-folder-head depth-${Math.min(depth, 1)}`, title: open ? 'Click to collapse' : 'Click to expand',
+        onclick: () => { if (q) return; libSetOpen(path, !libIsOpen(path, depth)); paintLib(); } },
+        h('span', { class: `lib-chev${open ? ' open' : ''}` }, '▸'), h('span', { class: 'lib-folder-icon' }, open ? '📂' : '📁'),
+        h('span', { style: { flex: 1 } }, f.name), h('span', { class: 'lib-count' }, String(count)));
+      const el = h('div', { class: 'lib-folder' }, head, body);
+      el.dataset.count = count;
+      return el;
+    };
+    let any = false;
+    for (const f of library()) { const el = folder(f, f.name, 0); if (el) { libList.append(el); any = true; } }
+    if (!any) libList.append(h('div', { class: 'muted', style: { fontSize: '12px', padding: '6px 8px' } }, 'No components match.'));
   };
   paintLib();
   libPad.append(h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } }, h('h2', { style: { margin: 0 } }, 'Components'),

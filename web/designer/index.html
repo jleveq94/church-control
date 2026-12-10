@@ -83,6 +83,15 @@
   .marquee { fill: rgba(47,111,228,.08); stroke: #2f6fe4; stroke-dasharray: 4 3; }
   .schem-tools { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 4px; align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; box-shadow: 0 2px 8px rgba(16,24,40,.08); }
   .lib-group { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; margin: 14px 0 4px; }
+  .lib-folder-head { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 6px; cursor: pointer; user-select: none; font-size: 13px; }
+  .lib-folder-head:hover { background: #f0f3f8; }
+  .lib-folder-head.depth-0 { font-weight: 700; margin-top: 4px; }
+  .lib-folder-head.depth-1 { font-weight: 600; color: #3a4252; }
+  .lib-folder-body { margin-left: 12px; padding-left: 6px; border-left: 1px solid #e3e7ee; }
+  .lib-chev { display: inline-block; width: 10px; font-size: 10px; color: var(--muted); transition: transform .12s; }
+  .lib-chev.open { transform: rotate(90deg); }
+  .lib-folder-icon { font-size: 13px; }
+  .lib-count { font-size: 11px; color: var(--muted); background: #eef1f6; border-radius: 9px; padding: 0 7px; }
   .lib-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: grab; font-size: 13px; }
   .lib-item:hover { background: #f0f3f8; }
   .lib-swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
