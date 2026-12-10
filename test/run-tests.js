@@ -2,9 +2,10 @@
 // Run with: npm test
 import { spawn, spawnSync } from 'node:child_process';
 import { fakeGlobalCache } from '../server/emulators/globalcache.js';
-import { fakeWattBox, fakeExtron, fakeShelly, fakePjlink } from '../server/emulators/devices.js';
+import { fakeWattBox, fakeExtron, fakeShelly, fakePjlink, fakeSacnNode } from '../server/emulators/devices.js';
 import { prontoToGc } from '../server/drivers/globalcache.js';
 import net from 'node:net';
+import dgram from 'node:dgram';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -252,7 +253,7 @@ gc1.close(); gc2.close();
 
 console.log('Imported blocks (new products as files, no rebuild)');
 const bl = await fetch(`${base}/api/blocks`).then(r => r.json());
-ok(bl.blocks.length === 0 && bl.examples.length === 4 && !bl.allowCode, `starts with no imported blocks, ${bl.examples.length} examples, code blocks off`);
+ok(bl.blocks.length === 0 && bl.examples.length === 5 && !bl.allowCode, `starts with no imported blocks, ${bl.examples.length} examples, code blocks off`);
 const imp = (name, text) => fetch(`${base}/api/blocks/import?name=${encodeURIComponent(name)}`, { method: 'POST', body: text }).then(r => r.json());
 let r1 = await imp('broken.ccblock', '{ "format": "church-control-block", "formatVersion": 1, "name": "x" }');
 ok(!r1.ok && r1.errors.some(e => e.includes('"id"')) && r1.errors.some(e => e.includes('controls')), `a broken file is refused with clear reasons (${r1.errors.length} problems listed)`);
@@ -315,6 +316,47 @@ ok(fs.existsSync(path.join(DATA, 'blocks', 'snapav-wattbox-ip.ccblock')) && fs.e
 await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(design) });
 wb.close(); ex.close(); sh.close(); pj.close();
 
+console.log('Obsidian NETRON EN4 lighting block (sACN)');
+const enImp = await imp('obsidian-netron-en4.ccblock.js', fs.readFileSync(path.join(ROOT, 'blocks/examples/obsidian-netron-en4.ccblock.js'), 'utf8'));
+ok(enImp.ok && enImp.kind === 'code', 'the EN4 code block imports');
+const node = await fakeSacnNode();
+const ld = structuredClone(design);
+ld.components.push({ id: 'EN4', type: 'block:obsidian-netron-en4', config: { host: '127.0.0.1', port: node.port, firstUniverse: 1, universes: 1, channels: 8, scenes: 4, priority: 50, fps: 30 } });
+const ldr = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(ld) }).then(r => r.json());
+ok(ldr.ok, `a design with the EN4 block deploys${ldr.ok ? '' : ': ' + (ldr.errors || []).join('; ')}`);
+ok(await waitFor(() => val('EN4.sending') === true && node.out[1], 4000), 'it streams sACN universe 1 to the node');
+ok(node.log.some(l => l.priority === 50), 'at priority 50');
+wsSend({ t: 'set', addr: 'EN4.ch.1', value: 100 });
+wsSend({ t: 'set', addr: 'EN4.ch.2', value: 50 });
+ok(await waitFor(() => node.out[1][0] === 255 && node.out[1][1] === 128), 'channel 1 at 100 % and channel 2 at 50 % reach the node (255, 128)');
+wsSend({ t: 'set', addr: 'EN4.scene.1.fade', value: 0 });
+wsSend({ t: 'set', addr: 'EN4.scene.1.name', value: 'Walk-in' });
+wsSend({ t: 'set', addr: 'EN4.scene.1.record', value: true });
+ok(await waitFor(() => val('EN4.scene.1.recorded') === true), 'scene 1 records');
+wsSend({ t: 'set', addr: 'EN4.all_off', value: true });
+ok(await waitFor(() => node.out[1][0] === 0, 6000), 'all off fades the rig out');
+wsSend({ t: 'set', addr: 'EN4.scene.1.go', value: true });
+ok(await waitFor(() => node.out[1][0] === 255 && node.out[1][1] === 128 && val('EN4.current_scene') === 'Walk-in'), 'scene 1 ("Walk-in") recalls the recorded look');
+wsSend({ t: 'set', addr: 'EN4.master', value: 50 });
+ok(await waitFor(() => node.out[1][0] === 128), 'the master scales the output');
+wsSend({ t: 'set', addr: 'EN4.master', value: 100 });
+// A console (Lightkey) at priority 100 sending to this computer: the block hands over, then comes back.
+const { packet } = await import(path.join(ROOT, 'blocks/examples/obsidian-netron-en4.ccblock.js'));
+const lk = dgram.createSocket('udp4'), lkData = Buffer.alloc(512, 0); lkData[0] = 10;
+let lkSeq = 0;
+const lkSend = (term = false) => { const p = packet({ cid: Buffer.alloc(16, 7), name: 'Lightkey', priority: 100, seq: lkSeq++, universe: 1, data: lkData, terminated: term }); lk.send(p, 5568, '127.0.0.1'); lk.send(p, node.port, '127.0.0.1'); };
+const lkTimer = setInterval(lkSend, 100);
+ok(await waitFor(() => val('EN4.console_active') === true && String(val('EN4.console_name')).includes('Lightkey'), 3000), 'a console sending sACN is seen ("Lightkey (priority 100)")');
+ok(await waitFor(() => val('EN4.sending') === false && node.out[1][0] === 10, 3000), 'auto hand over: the block stops sending and the console has the rig');
+clearInterval(lkTimer); lkSend(true); lkSend(true);
+ok(await waitFor(() => val('EN4.sending') === true && node.out[1][0] === 255, 5000), 'when the console stops, the block takes the rig back with its last look');
+lk.close();
+wsSend({ t: 'set', addr: 'EN4.hand_over', value: true });
+ok(await waitFor(() => val('EN4.sending') === false), 'hand over by hand stops sending');
+wsSend({ t: 'set', addr: 'EN4.hand_over', value: false });
+await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(design) });
+node.close();
+
 console.log('Design check + persistence');
 const chk = await fetch(`${base}/api/check`).then(r => r.json());
 ok(chk.warnings.some(w => w.includes('all network ports')), 'design check warns when listening on all ports');
@@ -345,7 +387,7 @@ console.log('Emulate mode (no Mac mini, Dante or devices)');
   ews.send(JSON.stringify({ t: 'sub', all: true }));
   const eset = (addr, value) => ews.send(JSON.stringify({ t: 'set', addr, value }));
   const bl2 = await fetch(`${eb}/api/blocks`).then(r => r.json());
-  ok(bl2.blocks.length === 4 && bl2.allowCode, 'the example blocks are installed for the emulator demo');
+  ok(bl2.blocks.length === 5 && bl2.allowCode, 'the example blocks are installed for the emulator demo');
   const des = await fetch(`${eb}/api/design`).then(r => r.json());
   ok(des.panels[0].pages.some(pg => pg.name === 'Power') && des.components.some(c => c.id === 'Power'), 'the emulator demo adds a Power page and simulated power gear');
   const est = await waitFor(async () => { const x = await fetch(`${eb}/api/emulator`).then(r => r.json()); return x.devices.length === 4 && x.devices.every(d => d.status?.online) && x; }, 8000);

@@ -158,6 +158,8 @@ export function create(api) {
 | `api.status(text, online)` / `api.error(msg)` / `api.log(…)` | status line, connected flag, last_error, log |
 | `api.tcp({ host, port, delimiter, keep, onConnect, onLine, onData, onClose })` | TCP connection: `.send(text|Buffer)`, `.close()`, `.connected`; `keep: true` reconnects |
 | `api.http({ method, path, body, headers, secure })` | resolves `{ status, body, json }` |
+| `api.udp({ bind, multicast, onMessage })` | UDP socket: `.send(buf, port?, host?)`, `.close()`; `bind` = local port to listen on, `multicast` = groups to join |
+| `api.store` / `api.save()` | an object that survives redeploys and restarts (e.g. recorded scenes); call `save()` after changing it |
 | `api.every(sec, fn)` / `api.after(sec, fn)` | timers, cleaned up automatically |
 | `api.md5(s)` / `api.sha256(s)` / `api.unescape(s)` | helpers |
 
@@ -179,3 +181,4 @@ Everything a block opens is closed when the design is redeployed.
 - `extron-sis-switcher.ccblock`: SIS ties, an optional password with a timeout, and reply groups in control names.
 - `shelly-gen2-relay.ccblock`: HTTP + JSON, with per-channel repeated polls.
 - `pjlink-projector.ccblock.js`: a code block with MD5 password digests and a connection per command.
+- `obsidian-netron-en4.ccblock.js`: a code block that streams sACN (E1.31) lighting levels and scenes, with priority and hand-over to a lighting console.

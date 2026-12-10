@@ -1,12 +1,12 @@
 // Emulate mode: run a design on any computer, no Mac mini, Dante or devices needed (like Q-SYS Designer's Emulate).
 // For each device in the design:
-//   - products with a built-in simulator (Global Caché, WattBox, Extron SIS, Shelly, PJLink) get a simulated
+//   - products with a built-in simulator (Global Caché, WattBox, Extron SIS, Shelly, PJLink, sACN node) get a simulated
 //     unit on this computer and the real driver talks to it, so sequencing, feedback and errors behave for real;
 //   - anything else is "held": its controls work and keep their values, but nothing answers.
 // Audio: the engine plays simulated sources into the Dante inputs and can play Dante out 1–2 on this
 // computer's speakers (muted until you turn it up on the Emulator tab).
 import { fakeGlobalCache } from './emulators/globalcache.js';
-import { fakeWattBox, fakeExtron, fakeShelly, fakePjlink } from './emulators/devices.js';
+import { fakeWattBox, fakeExtron, fakeShelly, fakePjlink, fakeSacnNode } from './emulators/devices.js';
 import { makeLogger } from './util.js';
 
 const log = makeLogger('emulate');
@@ -29,6 +29,11 @@ const SIMS = {
   'block:shelly-gen2-relay': {
     key: c => `shelly:${c.config?.channels}`,
     start: async c => { const f = await fakeShelly({ channels: Number(c.config?.channels) || 1 }); return { fake: f, conn: { host: '127.0.0.1', port: f.port } }; },
+  },
+  // sACN goes to a simulated node on this computer instead of the network, so emulating never lights a real rig.
+  'block:obsidian-netron-en4': {
+    key: () => 'sacn',
+    start: async () => { const f = await fakeSacnNode(); return { fake: f, conn: { host: '127.0.0.1', port: f.port } }; },
   },
   'block:pjlink-projector': {
     key: c => `pj:${c.config?.password || ''}`,

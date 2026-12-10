@@ -1,0 +1,1562 @@
+{
+  "name": "CAB Master 12-10-2026",
+  "version": 1,
+  "components": [
+    {
+      "id": "FOH_Power",
+      "type": "globalcache",
+      "label": "FOH booth power (Global Cach\u00e9)",
+      "access": "external",
+      "config": {
+        "host": "",
+        "port": 4998,
+        "model": "itach-ip2cc",
+        "pollSeconds": 5,
+        "sequenceStep": 3,
+        "restoreOnReconnect": true,
+        "relays": [
+          {
+            "label": "Audio console (Lowell relay)",
+            "sequence": true,
+            "pulseMs": 500
+          },
+          {
+            "label": "FOH booth",
+            "sequence": true,
+            "pulseMs": 500
+          },
+          {
+            "label": "Spare",
+            "sequence": false,
+            "pulseMs": 500
+          }
+        ],
+        "irCommands": [],
+        "serialCommands": []
+      }
+    },
+    {
+      "id": "Stage_Power",
+      "type": "globalcache",
+      "label": "Stage rack power (Global Cach\u00e9)",
+      "access": "external",
+      "config": {
+        "host": "",
+        "port": 4998,
+        "model": "itach-ip2cc",
+        "pollSeconds": 5,
+        "sequenceStep": 3,
+        "restoreOnReconnect": true,
+        "relays": [
+          {
+            "label": "Stage rack (not EN4 or DMX splitters)",
+            "sequence": true,
+            "pulseMs": 500
+          },
+          {
+            "label": "Spare",
+            "sequence": false,
+            "pulseMs": 500
+          },
+          {
+            "label": "Spare",
+            "sequence": false,
+            "pulseMs": 500
+          }
+        ],
+        "irCommands": [],
+        "serialCommands": []
+      }
+    },
+    {
+      "id": "Lights",
+      "type": "block:obsidian-netron-en4",
+      "label": "Lighting: Obsidian EN4 (sACN)",
+      "access": "external",
+      "config": {
+        "host": "",
+        "port": 5568,
+        "firstUniverse": 1,
+        "universes": 1,
+        "channels": 48,
+        "scenes": 12,
+        "priority": 50,
+        "fps": 30,
+        "sourceName": "Church Control CAB"
+      }
+    },
+    {
+      "id": "System",
+      "type": "custom",
+      "label": "Whole-system power buttons",
+      "access": "external",
+      "config": {
+        "controls": [
+          {
+            "name": "power_on",
+            "type": "trigger"
+          },
+          {
+            "name": "power_off",
+            "type": "trigger"
+          }
+        ]
+      }
+    }
+  ],
+  "audioWires": [],
+  "values": {},
+  "wires": [
+    {
+      "from": "System.power_on",
+      "to": "FOH_Power.sequence.on"
+    },
+    {
+      "from": "System.power_on",
+      "to": "Stage_Power.sequence.on"
+    },
+    {
+      "from": "System.power_off",
+      "to": "FOH_Power.sequence.off"
+    },
+    {
+      "from": "System.power_off",
+      "to": "Stage_Power.sequence.off"
+    }
+  ],
+  "panels": [
+    {
+      "id": "cab",
+      "name": "CAB",
+      "width": 1280,
+      "height": 800,
+      "background": "#0d0f13",
+      "pages": [
+        {
+          "id": "home",
+          "name": "Home",
+          "elements": [
+            {
+              "id": "e1",
+              "type": "label",
+              "x": 40,
+              "y": 24,
+              "w": 560,
+              "h": 56,
+              "style": {
+                "fontSize": 34,
+                "align": "left"
+              },
+              "label": "CAB"
+            },
+            {
+              "id": "e2",
+              "type": "nav",
+              "x": 840,
+              "y": 24,
+              "w": 124,
+              "h": 56,
+              "style": {},
+              "label": "Home",
+              "page": "Home"
+            },
+            {
+              "id": "e3",
+              "type": "nav",
+              "x": 976,
+              "y": 24,
+              "w": 124,
+              "h": 56,
+              "style": {},
+              "label": "Lights",
+              "page": "Lights"
+            },
+            {
+              "id": "e4",
+              "type": "nav",
+              "x": 1112,
+              "y": 24,
+              "w": 124,
+              "h": 56,
+              "style": {},
+              "label": "Power",
+              "page": "Power"
+            },
+            {
+              "id": "e5",
+              "type": "button",
+              "x": 40,
+              "y": 120,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 22
+              },
+              "label": "Scene 1",
+              "mode": "trigger",
+              "bind": "Lights.scene.1.go"
+            },
+            {
+              "id": "e6",
+              "type": "led",
+              "x": 284,
+              "y": 130,
+              "w": 24,
+              "h": 24,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Lights.scene.1.active"
+            },
+            {
+              "id": "e7",
+              "type": "button",
+              "x": 344,
+              "y": 120,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 22
+              },
+              "label": "Scene 2",
+              "mode": "trigger",
+              "bind": "Lights.scene.2.go"
+            },
+            {
+              "id": "e8",
+              "type": "led",
+              "x": 588,
+              "y": 130,
+              "w": 24,
+              "h": 24,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Lights.scene.2.active"
+            },
+            {
+              "id": "e9",
+              "type": "button",
+              "x": 648,
+              "y": 120,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 22
+              },
+              "label": "Scene 3",
+              "mode": "trigger",
+              "bind": "Lights.scene.3.go"
+            },
+            {
+              "id": "e10",
+              "type": "led",
+              "x": 892,
+              "y": 130,
+              "w": 24,
+              "h": 24,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Lights.scene.3.active"
+            },
+            {
+              "id": "e11",
+              "type": "button",
+              "x": 952,
+              "y": 120,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 22
+              },
+              "label": "Scene 4",
+              "mode": "trigger",
+              "bind": "Lights.scene.4.go"
+            },
+            {
+              "id": "e12",
+              "type": "led",
+              "x": 1196,
+              "y": 130,
+              "w": 24,
+              "h": 24,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Lights.scene.4.active"
+            },
+            {
+              "id": "e13",
+              "type": "button",
+              "x": 40,
+              "y": 270,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 22
+              },
+              "label": "Scene 5",
+              "mode": "trigger",
+              "bind": "Lights.scene.5.go"
+            },
+            {
+              "id": "e14",
+              "type": "led",
+              "x": 284,
+              "y": 280,
+              "w": 24,
+              "h": 24,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Lights.scene.5.active"
+            },
+            {
+              "id": "e15",
+              "type": "button",
+              "x": 344,
+              "y": 270,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 22
+              },
+              "label": "Scene 6",
+              "mode": "trigger",
+              "bind": "Lights.scene.6.go"
+            },
+            {
+              "id": "e16",
+              "type": "led",
+              "x": 588,
+              "y": 280,
+              "w": 24,
+              "h": 24,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Lights.scene.6.active"
+            },
+            {
+              "id": "e17",
+              "type": "button",
+              "x": 648,
+              "y": 270,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 22
+              },
+              "label": "Scene 7",
+              "mode": "trigger",
+              "bind": "Lights.scene.7.go"
+            },
+            {
+              "id": "e18",
+              "type": "led",
+              "x": 892,
+              "y": 280,
+              "w": 24,
+              "h": 24,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Lights.scene.7.active"
+            },
+            {
+              "id": "e19",
+              "type": "button",
+              "x": 952,
+              "y": 270,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 22
+              },
+              "label": "Scene 8",
+              "mode": "trigger",
+              "bind": "Lights.scene.8.go"
+            },
+            {
+              "id": "e20",
+              "type": "led",
+              "x": 1196,
+              "y": 280,
+              "w": 24,
+              "h": 24,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Lights.scene.8.active"
+            },
+            {
+              "id": "e21",
+              "type": "button",
+              "x": 40,
+              "y": 420,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 22
+              },
+              "label": "Scene 9",
+              "mode": "trigger",
+              "bind": "Lights.scene.9.go"
+            },
+            {
+              "id": "e22",
+              "type": "led",
+              "x": 284,
+              "y": 430,
+              "w": 24,
+              "h": 24,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Lights.scene.9.active"
+            },
+            {
+              "id": "e23",
+              "type": "button",
+              "x": 344,
+              "y": 420,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 22
+              },
+              "label": "Scene 10",
+              "mode": "trigger",
+              "bind": "Lights.scene.10.go"
+            },
+            {
+              "id": "e24",
+              "type": "led",
+              "x": 588,
+              "y": 430,
+              "w": 24,
+              "h": 24,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Lights.scene.10.active"
+            },
+            {
+              "id": "e25",
+              "type": "button",
+              "x": 648,
+              "y": 420,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 22
+              },
+              "label": "Scene 11",
+              "mode": "trigger",
+              "bind": "Lights.scene.11.go"
+            },
+            {
+              "id": "e26",
+              "type": "led",
+              "x": 892,
+              "y": 430,
+              "w": 24,
+              "h": 24,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Lights.scene.11.active"
+            },
+            {
+              "id": "e27",
+              "type": "button",
+              "x": 952,
+              "y": 420,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 22
+              },
+              "label": "Scene 12",
+              "mode": "trigger",
+              "bind": "Lights.scene.12.go"
+            },
+            {
+              "id": "e28",
+              "type": "led",
+              "x": 1196,
+              "y": 430,
+              "w": 24,
+              "h": 24,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Lights.scene.12.active"
+            },
+            {
+              "id": "e29",
+              "type": "value",
+              "x": 40,
+              "y": 580,
+              "w": 560,
+              "h": 56,
+              "style": {},
+              "label": "Lights:",
+              "bind": "Lights.current_scene"
+            },
+            {
+              "id": "e30",
+              "type": "button",
+              "x": 640,
+              "y": 580,
+              "w": 280,
+              "h": 90,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 20
+              },
+              "label": "Lights off",
+              "mode": "trigger",
+              "bind": "Lights.all_off"
+            },
+            {
+              "id": "e31",
+              "type": "value",
+              "x": 40,
+              "y": 650,
+              "w": 560,
+              "h": 50,
+              "style": {},
+              "label": "Console:",
+              "bind": "Lights.console_name"
+            },
+            {
+              "id": "e32",
+              "type": "led",
+              "x": 944,
+              "y": 600,
+              "w": 32,
+              "h": 32,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Lights.sending"
+            },
+            {
+              "id": "e33",
+              "type": "label",
+              "x": 984,
+              "y": 596,
+              "w": 260,
+              "h": 40,
+              "style": {
+                "fontSize": 16,
+                "align": "left"
+              },
+              "label": "App is running the lights"
+            }
+          ]
+        },
+        {
+          "id": "lights",
+          "name": "Lights",
+          "elements": [
+            {
+              "id": "e34",
+              "type": "label",
+              "x": 40,
+              "y": 24,
+              "w": 560,
+              "h": 56,
+              "style": {
+                "fontSize": 34,
+                "align": "left"
+              },
+              "label": "Lights"
+            },
+            {
+              "id": "e35",
+              "type": "nav",
+              "x": 840,
+              "y": 24,
+              "w": 124,
+              "h": 56,
+              "style": {},
+              "label": "Home",
+              "page": "Home"
+            },
+            {
+              "id": "e36",
+              "type": "nav",
+              "x": 976,
+              "y": 24,
+              "w": 124,
+              "h": 56,
+              "style": {},
+              "label": "Lights",
+              "page": "Lights"
+            },
+            {
+              "id": "e37",
+              "type": "nav",
+              "x": 1112,
+              "y": 24,
+              "w": 124,
+              "h": 56,
+              "style": {},
+              "label": "Power",
+              "page": "Power"
+            },
+            {
+              "id": "e38",
+              "type": "label",
+              "x": 40,
+              "y": 100,
+              "w": 200,
+              "h": 36,
+              "style": {
+                "fontSize": 18,
+                "align": "left"
+              },
+              "label": "Master"
+            },
+            {
+              "id": "e39",
+              "type": "fader",
+              "x": 40,
+              "y": 136,
+              "w": 520,
+              "h": 64,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.master",
+              "orientation": "horizontal"
+            },
+            {
+              "id": "e40",
+              "type": "value",
+              "x": 580,
+              "y": 140,
+              "w": 200,
+              "h": 56,
+              "style": {},
+              "label": "",
+              "bind": "Lights.master"
+            },
+            {
+              "id": "e41",
+              "type": "button",
+              "x": 800,
+              "y": 120,
+              "w": 200,
+              "h": 90,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 20
+              },
+              "label": "Blackout",
+              "mode": "toggle",
+              "bind": "Lights.blackout"
+            },
+            {
+              "id": "e42",
+              "type": "button",
+              "x": 1020,
+              "y": 120,
+              "w": 220,
+              "h": 90,
+              "style": {
+                "onColor": "#3b82f6",
+                "fontSize": 16
+              },
+              "label": "Hand over to Lightkey",
+              "mode": "toggle",
+              "bind": "Lights.hand_over"
+            },
+            {
+              "id": "e43",
+              "type": "button",
+              "x": 1020,
+              "y": 220,
+              "w": 220,
+              "h": 60,
+              "style": {
+                "onColor": "#3b82f6",
+                "fontSize": 14
+              },
+              "label": "Auto hand over",
+              "mode": "toggle",
+              "bind": "Lights.auto_hand_over"
+            },
+            {
+              "id": "e44",
+              "type": "value",
+              "x": 580,
+              "y": 220,
+              "w": 420,
+              "h": 56,
+              "style": {},
+              "label": "Fade:",
+              "bind": "Lights.fade"
+            },
+            {
+              "id": "e45",
+              "type": "fader",
+              "x": 40,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.1",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e46",
+              "type": "label",
+              "x": 40,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "1"
+            },
+            {
+              "id": "e47",
+              "type": "fader",
+              "x": 116,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.2",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e48",
+              "type": "label",
+              "x": 116,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "2"
+            },
+            {
+              "id": "e49",
+              "type": "fader",
+              "x": 192,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.3",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e50",
+              "type": "label",
+              "x": 192,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "3"
+            },
+            {
+              "id": "e51",
+              "type": "fader",
+              "x": 268,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.4",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e52",
+              "type": "label",
+              "x": 268,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "4"
+            },
+            {
+              "id": "e53",
+              "type": "fader",
+              "x": 344,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.5",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e54",
+              "type": "label",
+              "x": 344,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "5"
+            },
+            {
+              "id": "e55",
+              "type": "fader",
+              "x": 420,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.6",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e56",
+              "type": "label",
+              "x": 420,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "6"
+            },
+            {
+              "id": "e57",
+              "type": "fader",
+              "x": 496,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.7",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e58",
+              "type": "label",
+              "x": 496,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "7"
+            },
+            {
+              "id": "e59",
+              "type": "fader",
+              "x": 572,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.8",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e60",
+              "type": "label",
+              "x": 572,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "8"
+            },
+            {
+              "id": "e61",
+              "type": "fader",
+              "x": 648,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.9",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e62",
+              "type": "label",
+              "x": 648,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "9"
+            },
+            {
+              "id": "e63",
+              "type": "fader",
+              "x": 724,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.10",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e64",
+              "type": "label",
+              "x": 724,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "10"
+            },
+            {
+              "id": "e65",
+              "type": "fader",
+              "x": 800,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.11",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e66",
+              "type": "label",
+              "x": 800,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "11"
+            },
+            {
+              "id": "e67",
+              "type": "fader",
+              "x": 876,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.12",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e68",
+              "type": "label",
+              "x": 876,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "12"
+            },
+            {
+              "id": "e69",
+              "type": "fader",
+              "x": 952,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.13",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e70",
+              "type": "label",
+              "x": 952,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "13"
+            },
+            {
+              "id": "e71",
+              "type": "fader",
+              "x": 1028,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.14",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e72",
+              "type": "label",
+              "x": 1028,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "14"
+            },
+            {
+              "id": "e73",
+              "type": "fader",
+              "x": 1104,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.15",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e74",
+              "type": "label",
+              "x": 1104,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "15"
+            },
+            {
+              "id": "e75",
+              "type": "fader",
+              "x": 1180,
+              "y": 320,
+              "w": 56,
+              "h": 300,
+              "style": {
+                "onColor": "#c9a227"
+              },
+              "bind": "Lights.ch.16",
+              "orientation": "vertical"
+            },
+            {
+              "id": "e76",
+              "type": "label",
+              "x": 1180,
+              "y": 624,
+              "w": 56,
+              "h": 28,
+              "style": {
+                "fontSize": 14
+              },
+              "label": "16"
+            },
+            {
+              "id": "e77",
+              "type": "label",
+              "x": 40,
+              "y": 660,
+              "w": 700,
+              "h": 30,
+              "style": {
+                "fontSize": 14,
+                "align": "left"
+              },
+              "label": "Record: set the faders, then press a scene to save the look into it."
+            },
+            {
+              "id": "e78",
+              "type": "button",
+              "x": 40,
+              "y": 700,
+              "w": 88,
+              "h": 64,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 14
+              },
+              "label": "Rec 1",
+              "mode": "trigger",
+              "bind": "Lights.scene.1.record"
+            },
+            {
+              "id": "e79",
+              "type": "button",
+              "x": 140,
+              "y": 700,
+              "w": 88,
+              "h": 64,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 14
+              },
+              "label": "Rec 2",
+              "mode": "trigger",
+              "bind": "Lights.scene.2.record"
+            },
+            {
+              "id": "e80",
+              "type": "button",
+              "x": 240,
+              "y": 700,
+              "w": 88,
+              "h": 64,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 14
+              },
+              "label": "Rec 3",
+              "mode": "trigger",
+              "bind": "Lights.scene.3.record"
+            },
+            {
+              "id": "e81",
+              "type": "button",
+              "x": 340,
+              "y": 700,
+              "w": 88,
+              "h": 64,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 14
+              },
+              "label": "Rec 4",
+              "mode": "trigger",
+              "bind": "Lights.scene.4.record"
+            },
+            {
+              "id": "e82",
+              "type": "button",
+              "x": 440,
+              "y": 700,
+              "w": 88,
+              "h": 64,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 14
+              },
+              "label": "Rec 5",
+              "mode": "trigger",
+              "bind": "Lights.scene.5.record"
+            },
+            {
+              "id": "e83",
+              "type": "button",
+              "x": 540,
+              "y": 700,
+              "w": 88,
+              "h": 64,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 14
+              },
+              "label": "Rec 6",
+              "mode": "trigger",
+              "bind": "Lights.scene.6.record"
+            },
+            {
+              "id": "e84",
+              "type": "button",
+              "x": 640,
+              "y": 700,
+              "w": 88,
+              "h": 64,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 14
+              },
+              "label": "Rec 7",
+              "mode": "trigger",
+              "bind": "Lights.scene.7.record"
+            },
+            {
+              "id": "e85",
+              "type": "button",
+              "x": 740,
+              "y": 700,
+              "w": 88,
+              "h": 64,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 14
+              },
+              "label": "Rec 8",
+              "mode": "trigger",
+              "bind": "Lights.scene.8.record"
+            },
+            {
+              "id": "e86",
+              "type": "button",
+              "x": 840,
+              "y": 700,
+              "w": 88,
+              "h": 64,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 14
+              },
+              "label": "Rec 9",
+              "mode": "trigger",
+              "bind": "Lights.scene.9.record"
+            },
+            {
+              "id": "e87",
+              "type": "button",
+              "x": 940,
+              "y": 700,
+              "w": 88,
+              "h": 64,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 14
+              },
+              "label": "Rec 10",
+              "mode": "trigger",
+              "bind": "Lights.scene.10.record"
+            },
+            {
+              "id": "e88",
+              "type": "button",
+              "x": 1040,
+              "y": 700,
+              "w": 88,
+              "h": 64,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 14
+              },
+              "label": "Rec 11",
+              "mode": "trigger",
+              "bind": "Lights.scene.11.record"
+            },
+            {
+              "id": "e89",
+              "type": "button",
+              "x": 1140,
+              "y": 700,
+              "w": 88,
+              "h": 64,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 14
+              },
+              "label": "Rec 12",
+              "mode": "trigger",
+              "bind": "Lights.scene.12.record"
+            }
+          ]
+        },
+        {
+          "id": "power",
+          "name": "Power",
+          "elements": [
+            {
+              "id": "e90",
+              "type": "label",
+              "x": 40,
+              "y": 24,
+              "w": 560,
+              "h": 56,
+              "style": {
+                "fontSize": 34,
+                "align": "left"
+              },
+              "label": "Power"
+            },
+            {
+              "id": "e91",
+              "type": "nav",
+              "x": 840,
+              "y": 24,
+              "w": 124,
+              "h": 56,
+              "style": {},
+              "label": "Home",
+              "page": "Home"
+            },
+            {
+              "id": "e92",
+              "type": "nav",
+              "x": 976,
+              "y": 24,
+              "w": 124,
+              "h": 56,
+              "style": {},
+              "label": "Lights",
+              "page": "Lights"
+            },
+            {
+              "id": "e93",
+              "type": "nav",
+              "x": 1112,
+              "y": 24,
+              "w": 124,
+              "h": 56,
+              "style": {},
+              "label": "Power",
+              "page": "Power"
+            },
+            {
+              "id": "e94",
+              "type": "button",
+              "x": 40,
+              "y": 110,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#1f9d55",
+                "fontSize": 24
+              },
+              "label": "System ON",
+              "mode": "trigger",
+              "bind": "System.power_on"
+            },
+            {
+              "id": "e95",
+              "type": "button",
+              "x": 340,
+              "y": 110,
+              "w": 280,
+              "h": 120,
+              "style": {
+                "onColor": "#d64545",
+                "fontSize": 24
+              },
+              "label": "System OFF",
+              "mode": "trigger",
+              "bind": "System.power_off"
+            },
+            {
+              "id": "e96",
+              "type": "label",
+              "x": 40,
+              "y": 260,
+              "w": 600,
+              "h": 40,
+              "style": {
+                "fontSize": 20,
+                "align": "left"
+              },
+              "label": "FOH booth"
+            },
+            {
+              "id": "e97",
+              "type": "button",
+              "x": 40,
+              "y": 304,
+              "w": 280,
+              "h": 100,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 20
+              },
+              "label": "Audio console",
+              "mode": "toggle",
+              "bind": "FOH_Power.relay.1"
+            },
+            {
+              "id": "e98",
+              "type": "button",
+              "x": 340,
+              "y": 304,
+              "w": 280,
+              "h": 100,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 20
+              },
+              "label": "FOH booth",
+              "mode": "toggle",
+              "bind": "FOH_Power.relay.2"
+            },
+            {
+              "id": "e99",
+              "type": "value",
+              "x": 640,
+              "y": 304,
+              "w": 600,
+              "h": 50,
+              "style": {},
+              "label": "State:",
+              "bind": "FOH_Power.sequence.state"
+            },
+            {
+              "id": "e100",
+              "type": "led",
+              "x": 640,
+              "y": 364,
+              "w": 28,
+              "h": 28,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "FOH_Power.connected"
+            },
+            {
+              "id": "e101",
+              "type": "label",
+              "x": 676,
+              "y": 360,
+              "w": 400,
+              "h": 36,
+              "style": {
+                "fontSize": 14,
+                "align": "left"
+              },
+              "label": "FOH Global Cach\u00e9 online"
+            },
+            {
+              "id": "e102",
+              "type": "label",
+              "x": 40,
+              "y": 440,
+              "w": 600,
+              "h": 40,
+              "style": {
+                "fontSize": 20,
+                "align": "left"
+              },
+              "label": "Stage"
+            },
+            {
+              "id": "e103",
+              "type": "button",
+              "x": 40,
+              "y": 484,
+              "w": 280,
+              "h": 100,
+              "style": {
+                "onColor": "#c9a227",
+                "fontSize": 20
+              },
+              "label": "Stage rack",
+              "mode": "toggle",
+              "bind": "Stage_Power.relay.1"
+            },
+            {
+              "id": "e104",
+              "type": "value",
+              "x": 640,
+              "y": 484,
+              "w": 600,
+              "h": 50,
+              "style": {},
+              "label": "State:",
+              "bind": "Stage_Power.sequence.state"
+            },
+            {
+              "id": "e105",
+              "type": "led",
+              "x": 640,
+              "y": 544,
+              "w": 28,
+              "h": 28,
+              "style": {
+                "onColor": "#1f9d55"
+              },
+              "bind": "Stage_Power.connected"
+            },
+            {
+              "id": "e106",
+              "type": "label",
+              "x": 676,
+              "y": 540,
+              "w": 400,
+              "h": 36,
+              "style": {
+                "fontSize": 14,
+                "align": "left"
+              },
+              "label": "Stage Global Cach\u00e9 online"
+            },
+            {
+              "id": "e107",
+              "type": "label",
+              "x": 40,
+              "y": 620,
+              "w": 1200,
+              "h": 60,
+              "style": {
+                "fontSize": 14,
+                "align": "left"
+              },
+              "label": "The EN4 lighting node and DMX splitters are not on a relay, so lights work all week."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "stations": [
+    {
+      "id": "Booth",
+      "name": "CAB booth iPad",
+      "panelId": "cab",
+      "pin": "",
+      "idleSeconds": 0,
+      "idlePage": ""
+    }
+  ]
+}

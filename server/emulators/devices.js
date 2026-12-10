@@ -1,5 +1,6 @@
 // Simulated devices (used by the tests and by Emulate mode): WattBox telnet, Extron SIS, Shelly Gen2 HTTP, PJLink.
 // anyLogin / any password: in Emulate mode the simulators accept whatever credentials the block is set up with.
+import dgram from 'node:dgram';
 import net from 'node:net';
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -107,4 +108,27 @@ export async function fakePjlink({ password = 'church', anyPassword = false } = 
     s.on('error', () => {});
   });
   return { port: await listen(srv), state: st, log, close: () => srv.close() };
+}
+
+// A simulated sACN node (Obsidian NETRON EN4): receives E1.31 on a local UDP port and keeps the winning
+// levels per universe the way a priority-following node does (highest priority wins, then HTP).
+export function fakeSacnNode() {
+  const sources = new Map(), out = {}, log = [];   // cid -> { priority, universe, data, seen }
+  const sock = dgram.createSocket('udp4');
+  sock.on('message', m => {
+    if (m.length < 126 || m.toString('ascii', 4, 13) !== 'ASC-E1.17') return;
+    const cid = m.toString('hex', 22, 38), u = m.readUInt16BE(113), terminated = !!(m[112] & 0x40);
+    const key = `${cid}:${u}`;
+    if (terminated) sources.delete(key); else sources.set(key, { priority: m[108], universe: u, data: Buffer.from(m.subarray(126, 638)), seen: Date.now(), name: m.toString('utf8', 44, 108).replace(/\0.*$/s, '') });
+    log.push({ u, priority: m[108], terminated });
+    if (log.length > 500) log.shift();
+    const live = [...sources.values()].filter(s => s.universe === u && Date.now() - s.seen < 2500);
+    if (!live.length) return;
+    const top = Math.max(...live.map(s => s.priority));
+    const win = live.filter(s => s.priority === top);
+    const d = Buffer.alloc(512);
+    for (const s of win) for (let i = 0; i < 512; i++) d[i] = Math.max(d[i], s.data[i] || 0);
+    out[u] = d;
+  });
+  return new Promise(res => sock.bind(0, '127.0.0.1', () => res({ port: sock.address().port, out, log, sources, close: () => { try { sock.close(); } catch {} } })));
 }

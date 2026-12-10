@@ -5,6 +5,7 @@ import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
 import crypto from 'node:crypto';
+import dgram from 'node:dgram';
 import { unescapeString, escapeForDisplay, Backoff } from '../util.js';
 import { FORMAT } from './profile.js';
 
@@ -52,6 +53,26 @@ export function codeDriver(mod, origin) {
         md5: s => crypto.createHash('md5').update(String(s)).digest('hex'),
         sha256: s => crypto.createHash('sha256').update(String(s)).digest('hex'),
         unescape: unescapeString,
+        // Survives redeploys and restarts (kept in state.json). Call save() after changing it.
+        store: ctx.state || {},
+        save() { ctx.persist?.(); },
+        // A UDP socket. bind: local port to listen on (0 = any); multicast: groups to join; onMessage(buf, rinfo).
+        udp({ bind = 0, multicast = [], reuse = true, onMessage } = {}) {
+          const s = dgram.createSocket({ type: 'udp4', reuseAddr: reuse });
+          let closed = false;
+          const conn = {
+            send(data, port = settings.port, host = settings.host) { if (closed || !host || !port) return false; s.send(Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'latin1'), port, host); return true; },
+            close() { if (closed) return; closed = true; try { s.close(); } catch {} sockets.delete(conn); },
+          };
+          s.on('error', e => api.update('last_error', `UDP: ${e.message}`));
+          if (onMessage) s.on('message', (m, r) => { try { onMessage(m, r); } catch (e) { api.error(e.message); } });
+          s.bind({ port: bind, address: bind ? undefined : (ctx.localAddress || undefined) }, () => {
+            try { s.setMulticastTTL(8); if (ctx.localAddress) s.setMulticastInterface(ctx.localAddress); } catch {}
+            for (const g of multicast) { try { s.addMembership(g, ctx.localAddress || undefined); } catch (e) { api.log(`could not join ${g}: ${e.message}`); } }
+          });
+          sockets.add(conn);
+          return conn;
+        },
         // A TCP connection. keep: reconnect automatically when it drops (default true).
         tcp({ host = settings.host, port = settings.port, delimiter = '\r', keep = true, onConnect, onLine, onData, onClose } = {}) {
           const backoff = new Backoff(); let sock = null, buf = '', timer = null, closed = false;
@@ -99,7 +120,7 @@ export function codeDriver(mod, origin) {
       try { inst = mod.create(api) || {}; } catch (e) { api.error(`Block failed to start: ${e.message}`); }
       return {
         start() { api.update('status', statusText); try { inst.start?.(); } catch (e) { api.error(e.message); } },
-        stop() { stopped = true; for (const t of timers) { clearInterval(t); clearTimeout(t); } for (const c of sockets) c.close(); try { inst.stop?.(); } catch {} },
+        stop() { try { inst.stop?.(); } catch {} stopped = true; for (const t of timers) { clearInterval(t); clearTimeout(t); } for (const c of [...sockets]) c.close(); },
         onSet(name, value) { try { inst.onSet?.(name, value); } catch (e) { api.error(e.message); } return true; },
         status() { return { online: onlineNow, text: statusText }; },
       };
