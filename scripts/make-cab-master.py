@@ -10,7 +10,7 @@ components = [
    'config': {'host': '10.10.10.33', 'port': 4998, 'model': 'itach-ip2cc', 'pollSeconds': 5, 'sequenceStep': 3, 'restoreOnReconnect': True,
               'relays': [relay('Stage rack (not EN4 or DMX splitters)', True), relay('Spare', False), relay('Spare', False)], 'irCommands': [], 'serialCommands': []}},
   {'id': 'Lights', 'type': 'block:obsidian-netron-en4', 'label': 'Lighting: Obsidian EN4 (sACN)', 'access': 'external',
-   'config': {'host': '', 'port': 5568, 'nicAddress': '10.20.20.31', 'firstUniverse': 1, 'universes': 1, 'channels': 48, 'scenes': 12, 'priority': 50, 'fps': 30, 'sourceName': 'Church Control CAB'}},
+   'config': {'host': '', 'port': 5568, 'nicAddress': '10.20.20.31', 'firstUniverse': 1, 'universes': 2, 'channels': 48, 'scenes': 12, 'priority': 50, 'fps': 30, 'sourceName': 'Church Control CAB'}},
   {'id': 'System', 'type': 'custom', 'label': 'Whole-system power buttons', 'access': 'external',
    'config': {'controls': [{'name': 'power_on', 'type': 'trigger'}, {'name': 'power_off', 'type': 'trigger'}]}},
 ]
@@ -46,9 +46,10 @@ lights += [e('label', 40, 100, 200, 36, label='Master', style={'fontSize': 18, '
            e('value', 580, 220, 420, 56, label='Fade:', bind='Lights.fade')]
 for c in range(16):
   x = 40 + c * 76
-  lights.append(e('fader', x, 320, 56, 300, bind=f'Lights.ch.{c+1}', orientation='vertical', style={'onColor': GOLD}))
+  lights.append(e('fader', x, 320, 56, 300, bind=f'Lights.ch.1.{c+1}', orientation='vertical', style={'onColor': GOLD}))
   lights.append(e('label', x, 624, 56, 28, label=str(c + 1), style={'fontSize': 14}))
-lights.append(e('label', 40, 660, 700, 30, label='Record: set the faders, then press a scene to save the look into it.', style={'fontSize': 14, 'align': 'left'}))
+lights.append(e('label', 40, 290, 400, 28, label='Universe 1, channels 1–16', style={'fontSize': 14, 'align': 'left'}))
+lights.append(e('label', 40, 660, 900, 30, label='Record: set the faders, then press a scene to save the look into it (scenes hold both universes).', style={'fontSize': 14, 'align': 'left'}))
 for i in range(12):
   lights.append(e('button', 40 + i * 100, 700, 88, 64, label=f'Rec {i+1}', mode='trigger', bind=f'Lights.scene.{i+1}.record', style={'onColor': RED, 'fontSize': 14}))
 # Power

@@ -78,7 +78,7 @@
         "port": 5568,
         "nicAddress": "10.20.20.31",
         "firstUniverse": 1,
-        "universes": 1,
+        "universes": 2,
         "channels": 48,
         "scenes": 12,
         "priority": 50,
@@ -724,7 +724,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.1",
+              "bind": "Lights.ch.1.1",
               "orientation": "vertical"
             },
             {
@@ -749,7 +749,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.2",
+              "bind": "Lights.ch.1.2",
               "orientation": "vertical"
             },
             {
@@ -774,7 +774,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.3",
+              "bind": "Lights.ch.1.3",
               "orientation": "vertical"
             },
             {
@@ -799,7 +799,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.4",
+              "bind": "Lights.ch.1.4",
               "orientation": "vertical"
             },
             {
@@ -824,7 +824,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.5",
+              "bind": "Lights.ch.1.5",
               "orientation": "vertical"
             },
             {
@@ -849,7 +849,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.6",
+              "bind": "Lights.ch.1.6",
               "orientation": "vertical"
             },
             {
@@ -874,7 +874,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.7",
+              "bind": "Lights.ch.1.7",
               "orientation": "vertical"
             },
             {
@@ -899,7 +899,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.8",
+              "bind": "Lights.ch.1.8",
               "orientation": "vertical"
             },
             {
@@ -924,7 +924,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.9",
+              "bind": "Lights.ch.1.9",
               "orientation": "vertical"
             },
             {
@@ -949,7 +949,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.10",
+              "bind": "Lights.ch.1.10",
               "orientation": "vertical"
             },
             {
@@ -974,7 +974,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.11",
+              "bind": "Lights.ch.1.11",
               "orientation": "vertical"
             },
             {
@@ -999,7 +999,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.12",
+              "bind": "Lights.ch.1.12",
               "orientation": "vertical"
             },
             {
@@ -1024,7 +1024,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.13",
+              "bind": "Lights.ch.1.13",
               "orientation": "vertical"
             },
             {
@@ -1049,7 +1049,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.14",
+              "bind": "Lights.ch.1.14",
               "orientation": "vertical"
             },
             {
@@ -1074,7 +1074,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.15",
+              "bind": "Lights.ch.1.15",
               "orientation": "vertical"
             },
             {
@@ -1099,7 +1099,7 @@
               "style": {
                 "onColor": "#c9a227"
               },
-              "bind": "Lights.ch.16",
+              "bind": "Lights.ch.1.16",
               "orientation": "vertical"
             },
             {
@@ -1118,17 +1118,30 @@
               "id": "e77",
               "type": "label",
               "x": 40,
+              "y": 290,
+              "w": 400,
+              "h": 28,
+              "style": {
+                "fontSize": 14,
+                "align": "left"
+              },
+              "label": "Universe 1, channels 1\u201316"
+            },
+            {
+              "id": "e78",
+              "type": "label",
+              "x": 40,
               "y": 660,
-              "w": 700,
+              "w": 900,
               "h": 30,
               "style": {
                 "fontSize": 14,
                 "align": "left"
               },
-              "label": "Record: set the faders, then press a scene to save the look into it."
+              "label": "Record: set the faders, then press a scene to save the look into it (scenes hold both universes)."
             },
             {
-              "id": "e78",
+              "id": "e79",
               "type": "button",
               "x": 40,
               "y": 700,
@@ -1143,7 +1156,7 @@
               "bind": "Lights.scene.1.record"
             },
             {
-              "id": "e79",
+              "id": "e80",
               "type": "button",
               "x": 140,
               "y": 700,
@@ -1158,7 +1171,7 @@
               "bind": "Lights.scene.2.record"
             },
             {
-              "id": "e80",
+              "id": "e81",
               "type": "button",
               "x": 240,
               "y": 700,
@@ -1173,7 +1186,7 @@
               "bind": "Lights.scene.3.record"
             },
             {
-              "id": "e81",
+              "id": "e82",
               "type": "button",
               "x": 340,
               "y": 700,
@@ -1188,7 +1201,7 @@
               "bind": "Lights.scene.4.record"
             },
             {
-              "id": "e82",
+              "id": "e83",
               "type": "button",
               "x": 440,
               "y": 700,
@@ -1203,7 +1216,7 @@
               "bind": "Lights.scene.5.record"
             },
             {
-              "id": "e83",
+              "id": "e84",
               "type": "button",
               "x": 540,
               "y": 700,
@@ -1218,7 +1231,7 @@
               "bind": "Lights.scene.6.record"
             },
             {
-              "id": "e84",
+              "id": "e85",
               "type": "button",
               "x": 640,
               "y": 700,
@@ -1233,7 +1246,7 @@
               "bind": "Lights.scene.7.record"
             },
             {
-              "id": "e85",
+              "id": "e86",
               "type": "button",
               "x": 740,
               "y": 700,
@@ -1248,7 +1261,7 @@
               "bind": "Lights.scene.8.record"
             },
             {
-              "id": "e86",
+              "id": "e87",
               "type": "button",
               "x": 840,
               "y": 700,
@@ -1263,7 +1276,7 @@
               "bind": "Lights.scene.9.record"
             },
             {
-              "id": "e87",
+              "id": "e88",
               "type": "button",
               "x": 940,
               "y": 700,
@@ -1278,7 +1291,7 @@
               "bind": "Lights.scene.10.record"
             },
             {
-              "id": "e88",
+              "id": "e89",
               "type": "button",
               "x": 1040,
               "y": 700,
@@ -1293,7 +1306,7 @@
               "bind": "Lights.scene.11.record"
             },
             {
-              "id": "e89",
+              "id": "e90",
               "type": "button",
               "x": 1140,
               "y": 700,
@@ -1314,7 +1327,7 @@
           "name": "Power",
           "elements": [
             {
-              "id": "e90",
+              "id": "e91",
               "type": "label",
               "x": 40,
               "y": 24,
@@ -1327,7 +1340,7 @@
               "label": "Power"
             },
             {
-              "id": "e91",
+              "id": "e92",
               "type": "nav",
               "x": 840,
               "y": 24,
@@ -1338,7 +1351,7 @@
               "page": "Home"
             },
             {
-              "id": "e92",
+              "id": "e93",
               "type": "nav",
               "x": 976,
               "y": 24,
@@ -1349,7 +1362,7 @@
               "page": "Lights"
             },
             {
-              "id": "e93",
+              "id": "e94",
               "type": "nav",
               "x": 1112,
               "y": 24,
@@ -1360,7 +1373,7 @@
               "page": "Power"
             },
             {
-              "id": "e94",
+              "id": "e95",
               "type": "button",
               "x": 40,
               "y": 110,
@@ -1375,7 +1388,7 @@
               "bind": "System.power_on"
             },
             {
-              "id": "e95",
+              "id": "e96",
               "type": "button",
               "x": 340,
               "y": 110,
@@ -1390,7 +1403,7 @@
               "bind": "System.power_off"
             },
             {
-              "id": "e96",
+              "id": "e97",
               "type": "label",
               "x": 40,
               "y": 260,
@@ -1403,7 +1416,7 @@
               "label": "FOH booth"
             },
             {
-              "id": "e97",
+              "id": "e98",
               "type": "button",
               "x": 40,
               "y": 304,
@@ -1418,7 +1431,7 @@
               "bind": "FOH_Power.relay.1"
             },
             {
-              "id": "e98",
+              "id": "e99",
               "type": "button",
               "x": 340,
               "y": 304,
@@ -1433,7 +1446,7 @@
               "bind": "FOH_Power.relay.2"
             },
             {
-              "id": "e99",
+              "id": "e100",
               "type": "value",
               "x": 640,
               "y": 304,
@@ -1444,7 +1457,7 @@
               "bind": "FOH_Power.sequence.state"
             },
             {
-              "id": "e100",
+              "id": "e101",
               "type": "led",
               "x": 640,
               "y": 364,
@@ -1456,7 +1469,7 @@
               "bind": "FOH_Power.connected"
             },
             {
-              "id": "e101",
+              "id": "e102",
               "type": "label",
               "x": 676,
               "y": 360,
@@ -1469,7 +1482,7 @@
               "label": "FOH Global Cach\u00e9 online"
             },
             {
-              "id": "e102",
+              "id": "e103",
               "type": "label",
               "x": 40,
               "y": 440,
@@ -1482,7 +1495,7 @@
               "label": "Stage"
             },
             {
-              "id": "e103",
+              "id": "e104",
               "type": "button",
               "x": 40,
               "y": 484,
@@ -1497,7 +1510,7 @@
               "bind": "Stage_Power.relay.1"
             },
             {
-              "id": "e104",
+              "id": "e105",
               "type": "value",
               "x": 640,
               "y": 484,
@@ -1508,7 +1521,7 @@
               "bind": "Stage_Power.sequence.state"
             },
             {
-              "id": "e105",
+              "id": "e106",
               "type": "led",
               "x": 640,
               "y": 544,
@@ -1520,7 +1533,7 @@
               "bind": "Stage_Power.connected"
             },
             {
-              "id": "e106",
+              "id": "e107",
               "type": "label",
               "x": 676,
               "y": 540,
@@ -1533,7 +1546,7 @@
               "label": "Stage Global Cach\u00e9 online"
             },
             {
-              "id": "e107",
+              "id": "e108",
               "type": "label",
               "x": 40,
               "y": 620,
