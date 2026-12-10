@@ -1,0 +1,22 @@
+{
+  "name": "church-control",
+  "version": "0.8.0",
+  "description": "Simple Q-SYS-style control and audio processing system: devices, DSP, logic, snapshots and touch panels served by URL.",
+  "type": "module",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node test/run-tests.js",
+    "test:dsp": "python3 test/dsp_check.py",
+    "build-audio": "make -C engine",
+    "postinstall": "make -C engine || echo 'Audio engine not built yet: run  xcode-select --install  then  npm run build-audio'",
+    "make-certs": "bash scripts/make-certs.sh",
+    "emulate": "node server/index.js --emulate"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

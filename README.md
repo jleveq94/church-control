@@ -1,0 +1,109 @@
+# Church Control (v0.8, test build)
+
+## Try it without a Mac mini: Emulate mode
+
+Double-click **Start Emulator.command** (Mac) or **Start Emulator (Windows).bat**. The first time, macOS may say it can't verify the developer: right-click the file → **Open** → **Open**. It checks for Node.js (and opens the download page if it's missing), sets itself up, and opens the designer in your browser. Close the Terminal window to stop it. You can also run `npm run emulate` from Terminal.
+
+- Runs a design on your own computer, like Q-SYS Designer's Emulate. It has its own data folder (`data-emulator/`) and its own ports (designer on **8088**, QRC on **1711**), so it never touches the Mac mini's design and can run next to a real install.
+- **Dante inputs play simulated sources:** three talkers who take turns (so the automixer works), a looping worship song (music L/R, kick, bass), pink noise and a tone. Choose what each input plays on the **Emulator** tab.
+- **Audio is processed for real** by the same audio engine, so meters, EQ, gates, compressors, limiters and the automixer behave as they will live. Tick **Listen** to hear Dante out 1–2 on your speakers or headphones (always starts muted). With no speakers, it processes silently.
+- **Devices are simulated:** Global Caché (all models), WattBox, Extron SIS, Shelly and PJLink get a simulated unit on your computer that answers like the real product, so sequencing, feedback and reconnects all work. Other products are "held": their controls work and keep their values.
+- The emulator demo adds a **Power** page to the touch panel (System ON/OFF, relays, WattBox outlets, projector). Open the panel at `http://localhost:8088/p/Booth`, or from an iPad on the same Wi-Fi with the address shown on the Emulator tab. Panels show an **EMULATOR** tag.
+- **Moving a design:** **Emulator** tab or **Settings → Export design file**, then **Import design file…** on the Mac mini.
+- On Windows the audio engine isn't built, so audio blocks show "not built"; everything else works.
+
+
+A simple Q-SYS-style control system for Faith Church. **The Mac mini is the core.** There is no Q-SYS Core: the Mac mini runs the design, **does all the audio processing** (like a Q-SYS Core's DSP), controls every device on the control port, carries Dante on its second port, and serves the panels. It has four parts:
+
+- a browser-based **designer**, for devices, audio, wiring, snapshots, panels and stations
+- an **audio engine** (`engine/`, written in C) that processes Dante audio in real time through Dante Virtual Soundcard
+- **touch panels**, served by URL to iPads, browsers and later Crestron
+- a **Q-SYS-compatible external API**, so Companion, Crestron and Extron can control it
+
+## Run it
+
+1. Install **Node.js 20 or newer** on the Mac: https://nodejs.org (LTS installer), or `brew install node`.
+2. Install Apple's command-line build tools once (needed to compile the audio engine): `xcode-select --install`
+3. Open Terminal in this folder:
+   ```
+   npm install
+   npm start
+   ```
+   `npm install` also builds the audio engine. If that step printed a message instead, run `npm run build-audio` after step 2.
+4. Open **http://localhost:8080/designer/**. It opens on the **Schematic**, with a demo design already loaded, including a full audio path.
+5. Open **http://localhost:8080/p/Booth** to see the demo touch panel. On an iPad, use `http://<mac-ip>:8080/p/Booth`.
+
+To run the tests: `npm test` (123 end-to-end checks, including Emulate mode, including test tone → mixer → EQ → limiter → Dante out on a simulated audio device). `npm run test:dsp` (needs Python + numpy) checks the DSP math against theory: 38 checks, EQ curves within 0.001 dB of the RBJ reference.
+
+Without Dante Virtual Soundcard the audio engine reports "device not found" and keeps retrying; everything else works. To try the audio without DVS, set **Settings → Audio device name contains** to your Mac's speakers (e.g. `MacBook Pro Speakers`, or run `engine/build/ccaudio --list` to see names) and restart.
+
+## What's in this build
+
+| Area | Works now |
+| --- | --- |
+| Schematic | Q-SYS-style design canvas. Drag components from the library (Dante I/O, audio processing, control, logic, devices, panel stations) onto the canvas and **drag pin to pin to wire them**. Round pins carry audio (one wire per input; an output can feed many). Square pins are controls: wire one control to another and the second follows the first (invert per wire). Choose which controls show as pins in each block's properties. Double-click a block for its live control panel. Audio blocks open a **console-style editor** like a dLive processing screen: an EQ graph with draggable band handles (drag = frequency and gain, scroll = Q, double-click = flat) plus HPF/LPF handles, gate and compressor transfer curves (drag to set threshold) with gain-reduction meters, knobs (drag up/down, Shift = fine, double-click = default, click the value to type it), faders with meters, a matrix crosspoint grid (click = on/off, drag = level), and automixer strips. "Control list" switches to the raw list. Box-select, Shift-click, drag to move (snaps to grid), ⌘C/⌘V/⌘D copy-paste-duplicate with the wires between, ⌘Z/⇧⌘Z undo/redo, Delete, arrow-key nudge, F to fit, scroll to pan, ⌘-scroll or pinch to zoom. Renaming a block updates wires, panel buttons, snapshots and starting values. |
+| Core | Built-in **Core** component, always present (the code name is reserved): `Core.status`, `Core.ok`, `Core.cpu`, `Core.memory`, `Core.uptime`, `Core.panels`, `Core.devices_online/offline`, `Core.nic1`, `Core.nic2`, `Core.design`, `Core.audio`, `Core.audio_ok`, `Core.dsp_load`, `Core.audio_dropouts`, and `Core.reboot_runtime` (restarts the service). The demo panel has a **System** page showing them. |
+| Audio processing | Runs on this Mac mini, in and out through **Dante Virtual Soundcard** (64×64 standard, 128×128 Pro), 48 kHz, 64-sample blocks (1.3 ms). Blocks: **channel strip** (console-style: trim, polarity, HPF and LPF at 12 or 24 dB/oct, gate, 6-band parametric EQ, compressor, delay, fader, mute, input/output meters) · **Dante inputs / outputs** (gain, mute, polarity, meters per channel) · **matrix mixer** (crosspoint on/gain, input and output gain/mute, output meters) · **router** · **parametric EQ** (up to 16 bands: peak, shelves, high/low pass) · **compressor** (soft knee, linked) · **gate** (with hold and range) · **limiter** · **delay** (up to 10 s) · **meter** (RMS + peak) · **signal generator** (sine, white, pink) · **gain-sharing automixer** (pulpit/lectern) · **gain**. Every audio control is a normal control: panels, snapshots, wires and the QRC API all reach it. Wiring follows Q-SYS rules: one source per input, no feedback loops. A church-sized design (64 in/64 out, 32 strips with gate + 6-band EQ + compressor, 48×24 mixer, automixer, 24 delays and limiters) used 13% of one core on the build server. |
+| Global Caché | **iTach IP2CC/WF2CC, iTach Flex (relay/sensor, IR, serial), Global Connect (relay, IR, serial), GC-100, IP2IR, IP2SL.** Unified TCP API on port 4998. Relays: `relay.N` on/off, `relay.N.pulse` (ms per relay), `all.on`/`all.off`, and **power sequencing**: `sequence.on` switches the ticked relays on in order and `sequence.off` switches them off in reverse, `sequence.step` seconds apart (amps last on, first off). Contact-closure sensors (`sensor.N`) on Flex. IR commands from Global Caché codes or Pronto hex (`ir.<name>`). RS-232 pass-through on port 4999 with command buttons and baud/parity set on connect. If the unit loses power it forgets its relays, so the app puts them back when it reconnects. Double-click it on the schematic for a power control screen. Wire relays to a power strip's remote/trigger input or a contactor coil, never mains directly. |
+| Imported blocks | **Add new products without updating the app.** A block is one file: a `.ccblock` profile (JSON: connection, controls, replies, polling; no code, safe to import) or a `.ccblock.js` code block (for protocols that need logic; off until you allow it). Import on the **Blocks** tab, with **+ Import** on the schematic library, or by dropping the file on either. It appears in the library under *Imported · category* straight away. Importing a newer version replaces the old one (kept in `data/blocks/.previous/`) and redeploys any design using it. Examples included: WattBox (telnet), Extron SIS, Shelly (HTTP/JSON) and PJLink (code). Format guide: **BLOCKS.md**. |
+| Devices | **TCP/UDP device** (command buttons, raw send, reply parsing with regex rules, `\r \n \xNN` escapes, Shure-style `>` delimiter) · **Custom Controls** (virtual devices and panel-only state) |
+| Logic | Flip-flop, delay, AND, OR, NOT, startup trigger, plus **wires** between any two controls |
+| Snapshots | Banks that hold only the controls you add (no global bank) · 1–24 snapshots · ramp 0–60 s with on/off switching at 50% · states: empty / saved / loaded / changed · normal, write-protect and scene modes |
+| Panels | Pages, buttons (toggle, momentary, trigger, set value / radio, step), faders, meters, value displays, indicators, labels, page buttons and snapshot buttons (tap = load, hold 2 s = save) · drag, resize and nudge on a grid · live test mode in the designer |
+| Stations | One permanent URL per screen (`/p/<station>`) · change which panel it shows, then deploy, and screens reload themselves · PIN · idle return-to-page · each station is a component (online, clients, touch, page) so logic can change its page |
+| External API | QRC-compatible JSON-RPC on TCP 1710: Logon, NoOp, StatusGet, Component.GetComponents / GetControls / Get / Set, Control.Get / Set, ChangeGroup.* (including AutoPoll), Snapshot.Load / Save. Only components set to "External API" or "All" are visible |
+| Safety | Deploy keeps live values · values and snapshots are saved to `data/state.json` · duplicate code names are rejected · "Check design" lists unbound buttons, missing controls, empty snapshot banks, and a server listening on every port |
+
+## Testing with real gear
+
+- **Core health:** open Devices → Core in the designer, or the System page on the demo panel. On the Mac mini, set the two port addresses in Settings; `Core.nic1` and `Core.nic2` turn to NOT FOUND (and `Core.ok` goes off) if a cable or address is lost.
+- **Projector or anything with a TCP protocol:** Devices → Add → TCP/UDP Device. Add command buttons such as `PWR ON\r`. Use the `tx` control in "Live controls" to send any string by hand and watch `rx` for replies.
+- **Companion:** use Companion's Q-SYS module pointed at the Mac mini's control IP, port 1710. Companion sees the Mac mini as a Q-SYS Core. Set the components you want visible to "External API" access. The `Core` status component is visible by default.
+
+## Going live on the Mac mini (two network ports)
+
+0. **Dante Virtual Soundcard:** install and license DVS. In DVS settings choose the **Dante port (NIC 2, the built-in Ethernet)**, 48 kHz, and the channel count (64×64), then start it. In Dante Controller, route sources to the Mac mini's DVS receive channels and its transmit channels to your amps and recorders. The first time the app runs from Terminal, macOS asks whether Terminal may use the microphone. **Allow it**, because macOS treats DVS inputs as a microphone. If audio inputs are silent later when running as a service, open System Settings → Privacy & Security → Microphone and turn on node and Terminal.
+
+1. **Settings → Control port address (NIC 1):** pick the Prod-Control address. **Dante port (NIC 2):** pick the Dante address. This server never listens on the Dante port. Restart afterward.
+2. HTTPS with the church's own certificate authority:
+   ```
+   npm run make-certs -- control.faithchurch.internal 192.168.51.20
+   ```
+   In Settings, set the certificate file, key file and root CA paths. Then restart. On each iPad, open `http://<ip>:8080/ca.crt`, install the profile, then turn on full trust under Settings → General → About → Certificate Trust Settings.
+3. To start automatically: `bash scripts/install-macos-service.sh`. Turn on automatic login for the Mac user so the app comes back after a power cut.
+
+## Not in this build yet (next)
+
+- **Dante routing control** (making Dante Controller subscriptions from the app) on NIC 2. Audio in and out works now through DVS.
+- Audio file player and multitrack recorder; acoustic echo cancellation; feedback suppression
+- A drag-and-drop audio schematic (the Audio tab is a source-picker list for now)
+- **Crestron TSW-1060 panel shell** (CH5 project export). For a quick bench test now, try the panel's EMS app mode with the station URL over http.
+- Drag-and-drop schematic canvas (devices and wiring are lists for now), shared layers and pop-ups, a block-based driver builder
+- Designer login (keep the designer on the control LAN only for now)
+
+## Folder map
+
+```
+server/            runtime (Node.js)
+  index.js         HTTP/HTTPS, WebSocket, startup
+  engine.js        control model: values, ranges, wires, ramps
+  runtime.js       deploy, design check, persistence, stations
+  qrc-server.js    Q-SYS-compatible external API
+  core-status.js   the built-in Core component (this Mac mini's health)
+  audio-host.js    starts and supervises the audio engine, sends it the design and controls
+  drivers/dsp.js   audio blocks as components
+  drivers/         custom, tcp, snapshot, logic (qsys.js is a hidden legacy bridge)
+web/designer/      designer app
+web/panel/         touch panel page
+web/shared/        panel renderer + live connection (shared)
+data/              design.json, state.json, config.json, certs/ (created on first run)
+scripts/           make-certs.sh, install-macos-service.sh
+test/run-tests.js  end-to-end tests
+test/dsp_check.py  DSP math checks (offline renders)
+server/emulator.js   Emulate mode (simulated devices, held devices, input sources)
+server/emulators/    simulated Global Caché, WattBox, Extron, Shelly and PJLink units (also used by the tests)
+engine/src/sim.c     simulated Dante input sources
+blocks/examples/  example block files
+BLOCKS.md         how to write a block file
+test/fake-globalcache.js  simulated Global Caché unit used by the tests
+```

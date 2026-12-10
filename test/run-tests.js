@@ -1,0 +1,415 @@
+// End-to-end tests: starts the runtime on test ports and drives it like panels, Companion and devices would.
+// Run with: npm test
+import { spawn, spawnSync } from 'node:child_process';
+import { fakeGlobalCache } from '../server/emulators/globalcache.js';
+import { fakeWattBox, fakeExtron, fakeShelly, fakePjlink } from '../server/emulators/devices.js';
+import { prontoToGc } from '../server/drivers/globalcache.js';
+import net from 'node:net';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-test-'));
+const HTTP = 18000 + Math.floor(Math.random() * 1000);
+const QRC = HTTP + 1000;
+const DEVICE = HTTP + 2000;
+const base = `http://127.0.0.1:${HTTP}`;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let passed = 0, failed = 0;
+function ok(cond, name) { if (cond) { passed++; console.log(`  ✓ ${name}`); } else { failed++; console.log(`  ✗ ${name}`); } }
+
+async function waitFor(fn, ms = 5000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { const v = await fn(); if (v) return v; await sleep(50); }
+  return null;
+}
+
+// ---- build the audio engine if needed ----
+const AUDIO = HTTP + 3000;
+if (!fs.existsSync(path.join(ROOT, 'engine', 'build', 'ccaudio'))) {
+  console.log('Building the audio engine (make)…');
+  const mk = spawnSync('make', ['-C', path.join(ROOT, 'engine')], { stdio: 'inherit' });
+  if (mk.status !== 0) { console.log('Audio engine build failed; audio tests will fail.'); }
+}
+
+// ---- start runtime (audio on a simulated device: no hardware needed) ----
+const proc = spawn(process.execPath, ['server/index.js'], { cwd: ROOT, env: { ...process.env, CC_DATA: DATA, CC_HTTP_PORT: HTTP, CC_QRC_PORT: QRC, CC_AUDIO_PORT: AUDIO, CC_AUDIO_BACKEND: 'null', CC_AUDIO_CHANNELS: 8 }, stdio: ['ignore', 'pipe', 'pipe'] });
+let serverLog = '';
+proc.stdout.on('data', d => { serverLog += d; });
+proc.stderr.on('data', d => { serverLog += d; });
+await waitFor(() => serverLog.includes('Deployed'), 8000);
+
+// ---- WebSocket client (acts like a touch panel) ----
+const vals = {};
+const ws = new WebSocket(`ws://127.0.0.1:${HTTP}/ws`);
+await new Promise(r => ws.on('open', r));
+ws.on('message', raw => { const m = JSON.parse(raw); if (m.t === 'vals') Object.assign(vals, m.vals); });
+const wsSend = m => ws.send(JSON.stringify(m));
+wsSend({ t: 'hello', station: 'Booth' });
+wsSend({ t: 'sub', all: true });
+const val = a => vals[a]?.v;
+
+console.log('Demo design + panels');
+const design = await fetch(`${base}/api/design`).then(r => r.json());
+ok(design.components.some(c => c.id === 'Stage'), 'demo design loads on first run');
+ok((await fetch(`${base}/p/Booth`)).status === 200, 'station URL /p/Booth serves the panel page');
+const pd = await fetch(`${base}/api/panel?station=Booth`).then(r => r.json());
+ok(pd.panel?.pages?.length === 3, 'station resolves to its panel with 3 pages');
+ok((await fetch(`${base}/designer/`)).status === 200, 'designer page loads');
+ok(await waitFor(() => val('Booth.online') === true), 'station shows online when a panel connects');
+
+console.log('Controls');
+wsSend({ t: 'set', addr: 'Stage.gain.1', value: -12.5 });
+ok(await waitFor(() => val('Stage.gain.1') === -12.5), 'set a float from a panel');
+ok(vals['Stage.gain.1'].s === '-12.5 dB', `string shows units (${vals['Stage.gain.1'].s})`);
+wsSend({ t: 'setpos', addr: 'Stage.gain.2', pos: 1 });
+ok(await waitFor(() => val('Stage.gain.2') === 12), 'fader position 1.0 = max (12 dB)');
+wsSend({ t: 'set', addr: 'Stage.gain.3', value: 99 });
+ok(await waitFor(() => val('Stage.gain.3') === 12), 'values clamp to the control range');
+wsSend({ t: 'set', addr: 'Stage.mute.1', value: '1' });
+ok(await waitFor(() => val('Stage.mute.1') === true), 'string "1" turns a bool on (Extron-style)');
+wsSend({ t: 'step', addr: 'Stage.gain.1', by: 1 });
+ok(await waitFor(() => val('Stage.gain.1') === -11.5), 'step button adds 1 dB');
+
+console.log('Logic');
+wsSend({ t: 'set', addr: 'Latch.toggle', value: true });
+ok(await waitFor(() => val('Latch.out') === true), 'flip-flop toggles on');
+wsSend({ t: 'set', addr: 'Latch.toggle', value: true });
+ok(await waitFor(() => val('Latch.out') === false), 'flip-flop toggles off');
+
+console.log('Snapshots');
+wsSend({ t: 'set', addr: 'Scenes.ramp', value: 0 });
+wsSend({ t: 'set', addr: 'Stage.gain.4', value: -20 });
+await waitFor(() => val('Stage.gain.4') === -20);
+wsSend({ t: 'set', addr: 'Scenes.save.1', value: true });
+ok(await waitFor(() => val('Scenes.state.1') === 2), 'save snapshot 1 → state "loaded"');
+wsSend({ t: 'set', addr: 'Stage.gain.4', value: 0 });
+ok(await waitFor(() => val('Scenes.state.1') === 3), 'changing a member marks it "changed since load"');
+wsSend({ t: 'set', addr: 'Scenes.load.1', value: true });
+ok(await waitFor(() => val('Stage.gain.4') === -20), 'load snapshot 1 restores the value');
+ok(await waitFor(() => val('Scenes.state.1') === 2), 'state returns to "loaded"');
+wsSend({ t: 'set', addr: 'Stage.gain.4', value: 6 });
+await waitFor(() => val('Stage.gain.4') === 6);
+wsSend({ t: 'set', addr: 'Scenes.save.2', value: true });
+await waitFor(() => val('Scenes.state.2') === 2);
+wsSend({ t: 'set', addr: 'Scenes.load.1', value: true });
+await waitFor(() => val('Stage.gain.4') === -20);
+wsSend({ t: 'set', addr: 'Lights.service_start', value: true });
+ok(await waitFor(() => val('Stage.gain.4') === 6), 'wire: Lights.service_start fires Scenes.load.2');
+wsSend({ t: 'set', addr: 'Scenes.ramp', value: 1 });
+wsSend({ t: 'set', addr: 'Scenes.load.1', value: true });
+await sleep(400);
+const mid = val('Stage.gain.4');
+ok(mid < 6 && mid > -20, `ramped recall passes through in-between values (${mid?.toFixed?.(1)} dB at 0.4 s)`);
+ok(await waitFor(() => val('Stage.gain.4') === -20, 3000), 'ramp lands on the saved value');
+wsSend({ t: 'set', addr: 'Scenes.ramp', value: 0 });
+
+console.log('QRC-compatible API (what Companion / Crestron would use)');
+const qrc = await qrcClient(QRC);
+ok(qrc.first?.method === 'EngineStatus', 'sends EngineStatus on connect');
+const comps = await qrc.call('Component.GetComponents', {});
+ok(comps.result.some(c => c.Name === 'Stage') && !comps.result.some(c => c.Name === 'Latch'), 'lists only components with external access');
+const ctrls = await qrc.call('Component.GetControls', { Name: 'Stage' });
+ok(ctrls.result.Controls.some(c => c.Name === 'gain.5' && c.Type === 'Float' && c.ValueMin === -60), 'GetControls returns control types and ranges');
+await qrc.call('Component.Set', { Name: 'Stage', Controls: [{ Name: 'gain.5', Value: -7 }] });
+ok(await waitFor(() => val('Stage.gain.5') === -7), 'Component.Set changes the value seen by panels');
+await qrc.call('ChangeGroup.AddComponentControl', { Id: 'cg1', Component: { Name: 'Stage', Controls: [{ Name: 'gain.6' }] } });
+const first = await qrc.call('ChangeGroup.Poll', { Id: 'cg1' });
+ok(first.result.Changes.length === 1, 'first poll returns every control in the group');
+await qrc.call('ChangeGroup.AutoPoll', { Id: 'cg1', Rate: 0.1 });
+wsSend({ t: 'set', addr: 'Stage.gain.6', value: -3 });
+ok(await waitFor(() => qrc.pushes.some(p => p.params?.Changes?.some(c => c.Name === 'gain.6' && c.Value === -3))), 'AutoPoll pushes only what changed');
+const bad = await qrc.call('Component.Get', { Name: 'Latch', Controls: [{ Name: 'out' }] });
+ok(bad.error?.code === 7, 'hidden components are refused (error 7)');
+const st = await qrc.call('StatusGet', {});
+ok(String(st.result?.Platform).includes('Mac mini'), `StatusGet reports the Mac mini core (${st.result?.Platform})`);
+const coreCtl = await qrc.call('Component.Get', { Name: 'Core', Controls: [{ Name: 'status' }, { Name: 'memory' }] });
+ok(coreCtl.result?.Controls?.length === 2, 'QRC clients can read the Core status component');
+qrc.close();
+
+console.log('Mac mini core status');
+ok(await waitFor(() => typeof val('Core.memory') === 'number' && val('Core.memory') > 0), `Core.memory reports usage (${val('Core.memory')}%)`);
+ok(await waitFor(() => typeof val('Core.status') === 'string' && val('Core.status').length > 0), `Core.status reads "${val('Core.status')}"`);
+ok(await waitFor(() => val('Core.panels') >= 1, 4000), 'Core.panels counts connected panels');
+const drv = await fetch(`${base}/api/drivers`).then(r => r.json());
+ok(!drv.some(d => d.type === 'qsys-core'), 'designer no longer offers a Q-SYS Core');
+const reserved = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify({ ...design, components: [...design.components, { id: 'core', type: 'custom' }] }) }).then(r => r.json());
+ok(!reserved.ok && reserved.errors.some(e => e.includes('reserved')), 'the code name "Core" is reserved for the Mac mini');
+
+console.log('Q-SYS bridge driver (pointed at this core\'s own QRC API) + TCP device driver');
+const device = await fakeDevice(DEVICE);
+const d2 = structuredClone(design);
+d2.components.push({ id: 'Bridge', type: 'qsys-core', config: { host: '127.0.0.1', port: QRC, components: 'Stage' } });
+d2.components.push({ id: 'Projector', type: 'tcp-device', config: { protocol: 'tcp', host: '127.0.0.1', port: DEVICE, delimiter: 'cr', commands: [{ name: 'power_on', string: 'PWR ON\\r' }, { name: 'power_off', string: 'PWR OFF\\r' }], controls: [{ name: 'power', type: 'bool' }], feedback: [{ match: 'PWR=(\\d)', control: 'power', value: '$1' }] } });
+const dep = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(d2) }).then(r => r.json());
+ok(dep.ok, 'deploy a design with a Q-SYS bridge and a TCP device');
+ok(await waitFor(() => val('Bridge.connected') === true, 8000), 'Q-SYS driver connects and imports components');
+ok(await waitFor(() => val('Bridge.Stage:gain.5') === -7), 'imported control carries the live value');
+wsSend({ t: 'set', addr: 'Bridge.Stage:gain.7', value: -30 });
+ok(await waitFor(() => val('Stage.gain.7') === -30), 'setting through the driver changes the other system');
+wsSend({ t: 'set', addr: 'Stage.gain.8', value: -9 });
+ok(await waitFor(() => val('Bridge.Stage:gain.8') === -9), 'changes on the other system flow back through the change group');
+ok(await waitFor(() => val('Projector.connected') === true), 'TCP device connects');
+wsSend({ t: 'set', addr: 'Projector.power_on', value: true });
+ok(await waitFor(() => device.received.includes('PWR ON\r')), 'command button sends "PWR ON\\r"');
+ok(await waitFor(() => val('Projector.power') === true), 'feedback rule PWR=(\\d) sets the power control');
+ok(await waitFor(() => val('Stage.gain.4') === -20), 'live values survive a redeploy');
+
+console.log('Audio: the Mac mini as the DSP');
+const audio = await waitFor(async () => { const a = await fetch(`${base}/api/audio`).then(r => r.json()); return a.state === 'running' && a; }, 8000);
+ok(!!audio, `audio engine runs (${audio?.text})`);
+ok(await waitFor(() => val('Core.audio_ok') === true, 4000), 'Core.audio_ok shows the engine running');
+await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(design) }); // back to the demo design (with audio)
+ok(await waitFor(() => val('SpeechEQ.band.1.type') === 'High pass'), 'starting values from the design apply (speech EQ high-pass)');
+ok(await waitFor(() => typeof val('DanteOut.meter.1') === 'number' && val('DanteOut.meter.1') <= -59), 'output meters read silence before the tone is on');
+wsSend({ t: 'set', addr: 'Tone.mute', value: false });
+ok(await waitFor(() => val('DanteOut.meter.1') > -50, 5000), `test tone flows Tone → Main mixer → level → EQ → limiter → Dante out 1 (${val('DanteOut.meter.1')} dB)`);
+ok(await waitFor(() => val('DanteOut.meter.3') <= -59), 'lobby output stays quiet: the tone isn\'t routed there');
+wsSend({ t: 'set', addr: 'MainLevel.mute', value: true });
+ok(await waitFor(() => val('DanteOut.meter.1') <= -59, 4000), 'muting the main level silences Dante out 1');
+wsSend({ t: 'set', addr: 'MainLevel.mute', value: false });
+ok(await waitFor(() => val('DanteOut.meter.1') > -50, 4000), 'unmute brings it back');
+const before = val('DanteOut.meter.1');
+wsSend({ t: 'set', addr: 'MainLevel.gain', value: -30 });
+ok(await waitFor(() => val('DanteOut.meter.1') < before - 12, 4000), `turning the main fader down 20 dB lowers the meter (${before} → ${val('DanteOut.meter.1')} dB)`);
+const q2 = await qrcClient(QRC);
+await q2.call('Component.Set', { Name: 'Main', Controls: [{ Name: 'crosspoint.8.1.on', Value: 0 }] });
+ok(await waitFor(() => val('DanteOut.meter.1') <= -59, 4000), 'Companion/Crestron over QRC can switch a mixer crosspoint off');
+q2.close();
+wsSend({ t: 'set', addr: 'Main.crosspoint.8.1.on', value: true }); wsSend({ t: 'set', addr: 'MainLevel.gain', value: -10 });
+const twoSrc = structuredClone(design); twoSrc.audioWires.push({ from: 'DanteIn', fromPin: 8, to: 'Main', toPin: 1 });
+const r2 = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(twoSrc) }).then(r => r.json());
+ok(!r2.ok && r2.errors.some(e => e.includes('two sources')), 'deploy refuses two audio sources on one input');
+const loopD = structuredClone(design);
+loopD.audioWires = loopD.audioWires.filter(w => !(w.to === 'Speech' && w.toPin === 1));
+loopD.audioWires.push({ from: 'MainLimit', fromPin: 1, to: 'Speech', toPin: 1 });
+const r3 = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(loopD) }).then(r => r.json());
+ok(!r3.ok && r3.errors.some(e => e.includes('feedback loop')), `deploy refuses an audio feedback loop`);
+ok(await waitFor(() => val('DanteOut.meter.1') > -50, 4000), 'audio keeps running after a refused deploy');
+wsSend({ t: 'set', addr: 'Tone.mute', value: true });
+wsSend({ t: 'setpos', addr: 'SpeechEQ.band.2.frequency', pos: 0.5 });
+ok(await waitFor(() => Math.abs(val('SpeechEQ.band.2.frequency') - 632.5) < 1), `EQ frequency faders use a log taper (half way = ${Math.round(val('SpeechEQ.band.2.frequency'))} Hz)`);
+
+wsSend({ t: 'set', addr: 'Pulpit.band.4.gain', value: 4 });
+ok(await waitFor(() => val('Pulpit.band.4.gain') === 4 && val('Pulpit.hpf.bypass') === false && val('Pulpit.hpf.slope') === '24 dB/oct'), 'channel strips load their starting values and take changes');
+
+console.log('Global Caché relays, sensors, IR and RS-232 (against a simulated unit)');
+const gc1 = fakeGlobalCache({ model: 'itach-ip2cc' }), gc2 = fakeGlobalCache({ model: 'flex-relay' });
+const p1 = await gc1.listen(), p2 = await gc2.listen();
+const gcDesign = structuredClone(design);
+gcDesign.components.push(
+  { id: 'Power', type: 'globalcache', label: 'Stage power', access: 'external', config: { host: '127.0.0.1', port: p1.port, model: 'itach-ip2cc', pollSeconds: 1, sequenceStep: 0.3, restoreOnReconnect: true,
+    relays: [{ label: 'Stage power strip', sequence: true, pulseMs: 300 }, { label: 'Amp rack', sequence: true }, { label: 'Screen down', sequence: false, pulseMs: 250 }] } },
+  { id: 'Flex', type: 'globalcache', config: { host: '127.0.0.1', port: p2.port, model: 'flex-relay', pollSeconds: 1, sensors: [{ label: 'Door' }] } },
+  { id: 'Proj', type: 'globalcache', config: { host: '127.0.0.1', port: p2.port, serialTcpPort: p1.serialPort, model: 'itach-ip2sl', serialBaud: '9600', serialFlow: 'FLOW_NONE', serialParity: 'PARITY_NO',
+    serialCommands: [{ name: 'power_on', string: 'PWR ON\\r' }] } });
+let gr = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(gcDesign) }).then(r => r.json());
+ok(gr.ok, 'design with two Global Caché units deploys');
+ok(await waitFor(() => val('Power.connected') === true && val('Power.version') === '710-1005-05', 4000), `connects and reads firmware (${val('Power.version')})`);
+ok(String(val('Power.status')).includes('iTach IP2CC'), `status names the model: "${val('Power.status')}"`);
+wsSend({ t: 'set', addr: 'Power.relay.2', value: true });
+ok(await waitFor(() => gc1.state['1:2'] === 1), 'relay.2 on → setstate,1:2,1 closes relay 2 on the unit');
+wsSend({ t: 'set', addr: 'Power.relay.2', value: false });
+ok(await waitFor(() => gc1.state['1:2'] === 0), 'relay.2 off opens it again');
+gc1.log.length = 0;
+wsSend({ t: 'set', addr: 'Power.relay.3.pulse', value: true });
+ok(await waitFor(() => gc1.log.some(l => l.cmd === 'setstate,1:3,1')) && await waitFor(() => gc1.log.some(l => l.cmd === 'setstate,1:3,0'), 2000), 'relay.3.pulse closes the relay, then opens it');
+const on = gc1.log.find(l => l.cmd === 'setstate,1:3,1'), offC = gc1.log.find(l => l.cmd === 'setstate,1:3,0');
+ok(offC.t - on.t >= 230 && offC.t - on.t < 600, `pulse length follows the setting (${offC.t - on.t} ms for 250 ms)`);
+gc1.log.length = 0;
+wsSend({ t: 'set', addr: 'Power.sequence.on', value: true });
+ok(await waitFor(() => gc1.state['1:1'] === 1 && gc1.state['1:2'] === 1 && val('Power.sequence.state') === 'On', 3000), 'sequence.on powers up the sequenced relays');
+const seqOn = gc1.log.filter(l => /^setstate,1:[12],1$/.test(l.cmd));
+ok(seqOn[0].cmd === 'setstate,1:1,1' && seqOn[1].cmd === 'setstate,1:2,1' && seqOn[1].t - seqOn[0].t >= 250, `in order, a step apart (${seqOn[1].t - seqOn[0].t} ms), and "Screen down" (not in sequence) is left alone: ${gc1.state['1:3'] === 0}`);
+gc1.log.length = 0;
+wsSend({ t: 'set', addr: 'Power.sequence.off', value: true });
+ok(await waitFor(() => gc1.state['1:1'] === 0 && gc1.state['1:2'] === 0, 3000), 'sequence.off powers down');
+const seqOff = gc1.log.filter(l => /^setstate,1:[12],0$/.test(l.cmd));
+ok(seqOff[0].cmd === 'setstate,1:2,0' && seqOff[1].cmd === 'setstate,1:1,0', 'in reverse order (amps first, then the stage power)');
+wsSend({ t: 'set', addr: 'Power.relay.1', value: true });
+await waitFor(() => gc1.state['1:1'] === 1);
+gc1.reboot();
+ok(gc1.state['1:1'] === 0, 'simulated power cut: the unit forgets its relay');
+ok(await waitFor(() => gc1.state['1:1'] === 1 && val('Power.connected') === true, 6000), 'after it comes back, the app reconnects and switches relay 1 back on');
+ok(await waitFor(() => val('Flex.connected') === true && !val('Flex.sensor.1'), 4000), 'Flex unit connects; door sensor reads open');
+gc2.setSensor('2:1', 1);
+ok(await waitFor(() => val('Flex.sensor.1') === true, 3000), 'closing the contact on sensor 1 shows up within the poll time');
+wsSend({ t: 'set', addr: 'Flex.relay.4', value: true });
+ok(await waitFor(() => gc2.state['1:4'] === 1), 'Flex relay 4 switches (setstate,1:4,1)');
+ok(await waitFor(() => gc2.log.some(l => l.cmd === 'set_SERIAL,1:1,9600,FLOW_NONE,PARITY_NO')), 'IP2SL: serial settings are sent on connect (set_SERIAL,1:1,9600,…)');
+wsSend({ t: 'set', addr: 'Proj.serial.power_on', value: true });
+ok(await waitFor(() => gc1.serialRx.join('').includes('PWR ON\r')) && await waitFor(() => val('Proj.serial.rx') === 'OK'), 'RS-232 command button sends "PWR ON" + CR through port 4999 and shows the reply');
+ok(prontoToGc('0000 006D 0002 0000 0157 00AC 0015 0016') === '38029,1,1,343,172,21,22', `Pronto hex converts to Global Caché timing (${prontoToGc('0000 006D 0002 0000 0157 00AC 0015 0016')})`);
+const qg = await qrcClient(QRC);
+await qg.call('Component.Set', { Name: 'Power', Controls: [{ Name: 'relay.2', Value: 1 }] });
+ok(await waitFor(() => gc1.state['1:2'] === 1), 'Companion/Crestron can switch a relay over QRC (Power.relay.2)');
+qg.close();
+await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(design) });
+gc1.close(); gc2.close();
+
+console.log('Imported blocks (new products as files, no rebuild)');
+const bl = await fetch(`${base}/api/blocks`).then(r => r.json());
+ok(bl.blocks.length === 0 && bl.examples.length === 4 && !bl.allowCode, `starts with no imported blocks, ${bl.examples.length} examples, code blocks off`);
+const imp = (name, text) => fetch(`${base}/api/blocks/import?name=${encodeURIComponent(name)}`, { method: 'POST', body: text }).then(r => r.json());
+let r1 = await imp('broken.ccblock', '{ "format": "church-control-block", "formatVersion": 1, "name": "x" }');
+ok(!r1.ok && r1.errors.some(e => e.includes('"id"')) && r1.errors.some(e => e.includes('controls')), `a broken file is refused with clear reasons (${r1.errors.length} problems listed)`);
+r1 = await imp('regex.ccblock', JSON.stringify({ format: 'church-control-block', formatVersion: 1, id: 'bad-regex', name: 'Bad', version: '1.0.0', connection: { type: 'tcp', port: 23 }, controls: [{ name: 'x', type: 'string', mode: 'r' }], feedback: [{ match: '(unclosed', set: { x: '$1' } }] }));
+ok(!r1.ok && r1.errors[0].includes('regular expression'), `a bad pattern is caught: "${r1.errors[0].slice(0, 70)}…"`);
+r1 = await imp('notjson.ccblock', 'hello');
+ok(!r1.ok && r1.errors[0].startsWith('Not valid JSON'), 'not-JSON is refused');
+const pjText = fs.readFileSync(path.join(ROOT, 'blocks/examples/pjlink-projector.ccblock.js'), 'utf8');
+r1 = await imp('pjlink-projector.ccblock.js', pjText);
+ok(!r1.ok && r1.errors[0].includes('Code blocks are turned off'), 'a code block is refused while code blocks are off');
+const inst = f => fetch(`${base}/api/blocks/examples/${f}/install`, { method: 'POST' }).then(r => r.json());
+const w1 = await inst('snapav-wattbox-ip.ccblock'), s1 = await inst('shelly-gen2-relay.ccblock');
+const e1 = await imp('extron-sis-switcher.ccblock', fs.readFileSync(path.join(ROOT, 'blocks/examples/extron-sis-switcher.ccblock'), 'utf8'));
+ok(w1.ok && s1.ok && e1.ok, 'WattBox and Shelly examples install; the Extron file imports by upload');
+const drv3 = await fetch(`${base}/api/drivers`).then(r => r.json());
+ok(['block:snapav-wattbox-ip', 'block:shelly-gen2-relay', 'block:extron-sis-switcher'].every(t => drv3.some(d => d.type === t && d.group === "imported")), 'they show up as components right away, without a restart');
+await fetch(`${base}/api/config`, { method: 'PUT', body: JSON.stringify({ blocks: { allowCode: true } }) });
+const pjImp = await imp('pjlink-projector.ccblock.js', pjText);
+ok(pjImp.ok && pjImp.kind === 'code', 'with code blocks allowed, the PJLink code block imports');
+const wb = await fakeWattBox({ outlets: 4 }), ex = await fakeExtron(), sh = await fakeShelly({ channels: 2 }), pj = await fakePjlink({ password: 'church' });
+const bd = structuredClone(design);
+bd.components.push(
+  { id: 'Rack', type: 'block:snapav-wattbox-ip', access: 'external', config: { host: '127.0.0.1', port: wb.port, username: 'wattbox', password: 'secret', outlets: 4, resetDelay: 5 } },
+  { id: 'Matrix', type: 'block:extron-sis-switcher', config: { host: '127.0.0.1', port: ex.port, inputs: 8, outputs: 4, password: '' } },
+  { id: 'Lobby', type: 'block:shelly-gen2-relay', config: { host: '127.0.0.1', port: sh.port, channels: 2 } },
+  { id: 'Proj', type: 'block:pjlink-projector', config: { host: '127.0.0.1', port: pj.port, password: 'church', pollSeconds: 3 } });
+const bdr = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(bd) }).then(r => r.json());
+ok(bdr.ok, 'a design using all four imported blocks deploys');
+ok(await waitFor(() => val('Rack.connected') === true && val('Rack.model') === 'WB-800-IPVM-6', 5000), `WattBox: logs in over telnet and reads the model (${val('Rack.model')})`);
+ok(await waitFor(() => val('Rack.volts') === 119.8 && val('Rack.watts') === 248), 'WattBox: power status parsed (119.8 V, 248 W)');
+wsSend({ t: 'set', addr: 'Rack.outlet.2', value: true });
+ok(await waitFor(() => wb.state[1] === 1) && wb.log.includes('!OutletSet=2,ON'), 'WattBox: outlet.2 on sends !OutletSet=2,ON');
+wsSend({ t: 'set', addr: 'Rack.outlet.3.reset', value: true });
+ok(await waitFor(() => wb.log.includes('!OutletSet=3,RESET,5')), 'WattBox: outlet.3.reset sends !OutletSet=3,RESET,5');
+ok(await waitFor(() => val('Matrix.connected') === true && val('Matrix.firmware') === '1.05', 5000), 'Extron: no password prompt, carries on after 3 s, reads firmware 1.05');
+wsSend({ t: 'set', addr: 'Matrix.output.2.source', value: 3 });
+ok(await waitFor(() => ex.ties['2'] === 3 && ex.log.includes('3*2!')), 'Extron: output.2.source = 3 sends 3*2!');
+ok(await waitFor(() => val('Matrix.output.2.source') === 3), 'Extron: the "Out2 In3 All" reply updates output 2');
+wsSend({ t: 'set', addr: 'Lobby.relay.2', value: true });
+ok(await waitFor(() => sh.out[1] === true && sh.log.includes('/rpc/Switch.Set?id=1&on=true')), 'Shelly: relay.2 on → GET /rpc/Switch.Set?id=1&on=true');
+ok(await waitFor(() => val('Lobby.relay.2.watts') === 42.5 && val('Lobby.relay.2') === true, 4000), 'Shelly: polling reads relay 2 state and 42.5 W from JSON');
+ok(await waitFor(() => val('Proj.name') === 'Sanctuary Projector' && val('Proj.lamp_hours') === 1234, 5000), 'PJLink: password digest accepted; name and lamp hours read');
+wsSend({ t: 'set', addr: 'Proj.power', value: true });
+ok(await waitFor(() => pj.state.power === 1 && val('Proj.power_state') === 'On', 6000), 'PJLink: power on → %1POWR 1, state reads On');
+wsSend({ t: 'set', addr: 'Proj.input', value: '32' });
+ok(await waitFor(() => pj.state.input === '32'), 'PJLink: input 32 selected');
+const qb = await qrcClient(QRC);
+await qb.call('Component.Set', { Name: 'Rack', Controls: [{ Name: 'outlet.4', Value: 1 }] });
+ok(await waitFor(() => wb.state[3] === 1), 'Companion/Crestron can switch an imported block over QRC (Rack.outlet.4)');
+qb.close();
+const wbText = fs.readFileSync(path.join(ROOT, 'blocks/examples/snapav-wattbox-ip.ccblock'), 'utf8').replace('"version": "1.0.0"', '"version": "1.1.0"');
+const up = await imp('snapav-wattbox-ip.ccblock', wbText);
+ok(up.ok && up.previous === '1.0.0' && up.version === '1.1.0' && up.redeployed, 'importing v1.1.0 replaces v1.0.0 and redeploys the design that uses it');
+ok(await waitFor(() => val('Rack.connected') === true, 5000), 'the WattBox reconnects on the new version');
+const exp = await fetch(`${base}/api/blocks/snapav-wattbox-ip/export`).then(r => r.text());
+ok(JSON.parse(exp).version === '1.1.0', 'export gives back the block file');
+const del = await fetch(`${base}/api/blocks/snapav-wattbox-ip`, { method: 'DELETE' });
+ok(del.status === 409, 'a block in use can\'t be removed');
+ok(fs.existsSync(path.join(DATA, 'blocks', 'snapav-wattbox-ip.ccblock')) && fs.existsSync(path.join(DATA, 'blocks', '.previous', 'snapav-wattbox-ip@1.0.0.ccblock')), 'blocks are stored in data/blocks (previous version kept)');
+await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(design) });
+wb.close(); ex.close(); sh.close(); pj.close();
+
+console.log('Design check + persistence');
+const chk = await fetch(`${base}/api/check`).then(r => r.json());
+ok(chk.warnings.some(w => w.includes('all network ports')), 'design check warns when listening on all ports');
+const badDeploy = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify({ ...d2, components: [...d2.components, { id: 'Stage', type: 'custom' }] }) }).then(r => r.json());
+ok(!badDeploy.ok && badDeploy.errors[0].includes('used twice'), 'duplicate code names are rejected');
+await sleep(2300);
+const state = JSON.parse(fs.readFileSync(path.join(DATA, 'state.json'), 'utf8'));
+ok(state.values['Stage.gain.4'] === -20 && state.drivers.Scenes.snapshots['1'], 'live values and snapshots are saved to disk');
+ok(state.values['MainLevel.gain'] === -10 && !('DanteOut.meter.1' in state.values), 'audio settings are saved; meters are not');
+
+// ---- done with the main server ----
+ws.close(); device.close();
+await new Promise(r => { proc.once('exit', r); proc.kill('SIGTERM'); setTimeout(r, 3000); });
+
+console.log('Emulate mode (no Mac mini, Dante or devices)');
+{
+  const EDATA = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-emu-'));
+  const EH = HTTP + 7, eb = `http://127.0.0.1:${EH}`;
+  let elog = '';
+  const ep = spawn(process.execPath, ['server/index.js', '--emulate'], { cwd: ROOT, env: { ...process.env, CC_DATA: EDATA, CC_HTTP_PORT: EH, CC_QRC_PORT: QRC + 7, CC_AUDIO_PORT: AUDIO + 7, CC_AUDIO_BACKEND: 'null', CC_AUDIO_CHANNELS: 16 }, stdio: ['ignore', 'pipe', 'pipe'] });
+  ep.stdout.on('data', d => { elog += d; }); ep.stderr.on('data', d => { elog += d; });
+  const info = await waitFor(async () => { try { return await fetch(`${eb}/api/info`).then(r => r.json()); } catch { return null; } }, 10000);
+  ok(info?.emulate === true && info.data === EDATA, 'starts in Emulate mode with its own data folder');
+  const ev = {};
+  const ews = new WebSocket(`ws://127.0.0.1:${EH}/ws`);
+  await new Promise(r => ews.on('open', r));
+  ews.on('message', d => { const m = JSON.parse(d); if (m.t === 'vals') for (const [a, pl] of Object.entries(m.vals)) ev[a] = pl.v; });
+  ews.send(JSON.stringify({ t: 'sub', all: true }));
+  const eset = (addr, value) => ews.send(JSON.stringify({ t: 'set', addr, value }));
+  const bl2 = await fetch(`${eb}/api/blocks`).then(r => r.json());
+  ok(bl2.blocks.length === 4 && bl2.allowCode, 'the example blocks are installed for the emulator demo');
+  const des = await fetch(`${eb}/api/design`).then(r => r.json());
+  ok(des.panels[0].pages.some(pg => pg.name === 'Power') && des.components.some(c => c.id === 'Power'), 'the emulator demo adds a Power page and simulated power gear');
+  const est = await waitFor(async () => { const x = await fetch(`${eb}/api/emulator`).then(r => r.json()); return x.devices.length === 4 && x.devices.every(d => d.status?.online) && x; }, 8000);
+  ok(!!est && est.devices.every(d => d.mode === 'simulated'), `Global Caché, WattBox, Extron and projector each get a simulated unit that answers (${est ? est.devices.map(d => d.id).join(', ') : 'none'})`);
+  ok(await waitFor(() => ev['Core.status'] === 'OK' && String(ev['Core.name']).startsWith('Emulator'), 5000), `Core reports OK as "${ev['Core.name']}"`);
+  ok(await waitFor(() => ev['DanteIn.meter.7'] > -40, 5000), `simulated music plays into Dante in 7 (${ev['DanteIn.meter.7']} dB)`);
+  let talk = { a: -100, b: -100 }, sharing = false;
+  for (let i = 0; i < 60 && !sharing; i++) { await sleep(200); talk.a = Math.max(talk.a, ev['DanteIn.meter.1'] ?? -100); talk.b = Math.max(talk.b, ev['DanteIn.meter.2'] ?? -100); if ((ev['Speech.channel.1.gr'] > 20 || ev['Speech.channel.2.gr'] > 20)) sharing = true; }
+  ok(Math.max(talk.a, talk.b) > -30, `simulated talkers speak into the pulpit/lectern mics (peaks ${talk.a.toFixed(1)} / ${talk.b.toFixed(1)} dB)`);
+  ok(sharing, 'the automixer turns the mic that isn\'t talking down by more than 20 dB');
+  await fetch(`${eb}/api/emulator`, { method: 'PUT', body: JSON.stringify({ sources: [{ ch: 8, type: 7, level: -12 }] }) });
+  ok(await waitFor(() => Math.abs(ev['DanteIn.meter.8'] + 12) < 0.6, 4000), `switching Dante in 8 to a -12 dB tone shows on its meter (${ev['DanteIn.meter.8']} dB)`);
+  const est2 = await fetch(`${eb}/api/emulator`).then(r => r.json());
+  ok(est2.sources.find(x => x.ch === 8).type === 7 && JSON.parse(fs.readFileSync(path.join(EDATA, 'emulator.json'), 'utf8')).sources.some(x => x.ch === 8 && x.type === 7), 'the choice is saved for next time');
+  eset('Power.sequence.on', true);
+  ok(await waitFor(() => ev['Power.relay.1'] === true && ev['Power.relay.2'] === true && ev['Power.sequence.state'] === 'On', 6000), 'System ON sequences the simulated Global Caché relays');
+  eset('Rack.outlet.5', true);
+  ok(await waitFor(() => ev['Rack.outlet.5'] === true, 4000), 'a simulated WattBox outlet switches and reports back');
+  const withHeld = structuredClone(des);
+  withHeld.components.push({ id: 'Proj2', type: 'tcp-device', config: { host: '10.9.9.9', port: 23, protocol: 'tcp', delimiter: 'cr', commands: [{ name: 'on', string: 'PWR ON\\r' }], feedback: [] } });
+  const dr = await fetch(`${eb}/api/design`, { method: 'PUT', body: JSON.stringify(withHeld) }).then(r => r.json());
+  ok(dr.ok && await waitFor(() => ev['Proj2.connected'] === true && String(ev['Proj2.status']).startsWith('Emulated'), 4000), 'a device without a simulator is held: it shows connected, and its controls just keep their values');
+  ok(ev['Power.relay.1'] === true, 'redeploying keeps the simulated relays where they were');
+  ews.close();
+  await new Promise(r => { ep.once('exit', r); ep.kill('SIGTERM'); setTimeout(r, 3000); });
+  if (failed) console.log(elog.split('\n').slice(-15).join('\n'));
+  try { fs.rmSync(EDATA, { recursive: true, force: true }); } catch {}
+}
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed) { console.log('\nServer log:\n' + serverLog.split('\n').slice(-30).join('\n')); }
+try { fs.rmSync(DATA, { recursive: true, force: true }); } catch {}
+process.exit(failed ? 1 : 0);
+
+// ---- helpers ----
+function qrcClient(port) {
+  return new Promise(resolve => {
+    const s = net.createConnection({ host: '127.0.0.1', port });
+    let buf = '', id = 1; const waiting = new Map(); const pushes = []; let firstMsg = null;
+    const api = {
+      pushes, get first() { return firstMsg; },
+      call(method, params) { const i = id++; s.write(JSON.stringify({ jsonrpc: '2.0', id: i, method, params }) + '\0'); return new Promise(r => waiting.set(i, r)); },
+      close() { s.destroy(); },
+    };
+    s.on('data', d => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\0')) >= 0) {
+        const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
+        if (!firstMsg) { firstMsg = m; resolve(api); }
+        if (m.id != null && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } else pushes.push(m);
+      }
+    });
+  });
+}
+function fakeDevice(port) {
+  return new Promise(resolve => {
+    const api = { received: '', close: () => srv.close() };
+    const srv = net.createServer(sock => {
+      sock.on('data', d => {
+        api.received += d.toString();
+        if (d.toString().includes('PWR ON')) sock.write('PWR=1\r');
+        if (d.toString().includes('PWR OFF')) sock.write('PWR=0\r');
+      });
+    });
+    srv.listen(port, '127.0.0.1', () => resolve(api));
+  });
+}

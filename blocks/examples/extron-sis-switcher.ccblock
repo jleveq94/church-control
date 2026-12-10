@@ -1,0 +1,117 @@
+{
+  "format": "church-control-block",
+  "formatVersion": 1,
+  "id": "extron-sis-switcher",
+  "name": "Extron switcher / matrix (SIS)",
+  "manufacturer": "Extron",
+  "category": "Video",
+  "version": "1.0.0",
+  "prefix": "Extron",
+  "description": "Route inputs to outputs on Extron switchers and matrixes with Simple Instruction Set commands over telnet: video+audio ties, audio-only ties, and the current input per output.",
+  "notes": "Uses the SIS tie commands \"{input}*{output}!\" (video and audio) and \"{input}*{output}$\" (audio only). Input 0 removes the tie. If the unit has a password, enter it here; if not, leave it blank and the block carries on after 3 seconds. Check the user guide for your model's exact responses.",
+  "settings": [
+    {
+      "key": "inputs",
+      "label": "Inputs",
+      "type": "int",
+      "default": 8,
+      "min": 1,
+      "max": 128
+    },
+    {
+      "key": "outputs",
+      "label": "Outputs",
+      "type": "int",
+      "default": 4,
+      "min": 1,
+      "max": 128
+    },
+    {
+      "key": "password",
+      "label": "Password (if set)",
+      "type": "password",
+      "default": ""
+    }
+  ],
+  "connection": {
+    "type": "tcp",
+    "port": 23,
+    "delimiter": "\\r\\n",
+    "pacing": 100,
+    "login": [
+      {
+        "expect": "password",
+        "send": "{password}\\r"
+      }
+    ],
+    "loginTimeout": 3000,
+    "keepAlive": {
+      "every": 60,
+      "send": "Q"
+    },
+    "onConnect": [
+      "Q"
+    ]
+  },
+  "controls": [
+    {
+      "name": "output.{n}.source",
+      "repeat": {
+        "n": [
+          1,
+          "{outputs}"
+        ]
+      },
+      "type": "int",
+      "min": 0,
+      "max": 128,
+      "label": "Output {n} source (video + audio)",
+      "send": "{value|int}*{n}!"
+    },
+    {
+      "name": "output.{n}.audio_source",
+      "repeat": {
+        "n": [
+          1,
+          "{outputs}"
+        ]
+      },
+      "type": "int",
+      "min": 0,
+      "max": 128,
+      "label": "Output {n} audio source",
+      "send": "{value|int}*{n}$"
+    },
+    {
+      "name": "firmware",
+      "type": "string",
+      "mode": "r"
+    }
+  ],
+  "feedback": [
+    {
+      "match": "^Out0*(\\d+) In0*(\\d+) (All|RGB|Vid)",
+      "set": {
+        "output.$1.source": "$2"
+      }
+    },
+    {
+      "match": "^Out0*(\\d+) In0*(\\d+) (All|Aud)",
+      "set": {
+        "output.$1.audio_source": "$2"
+      }
+    },
+    {
+      "match": "^(\\d+\\.\\d+[\\d.]*)$",
+      "set": {
+        "firmware": "$1"
+      }
+    },
+    {
+      "match": "^E(\\d\\d)$",
+      "set": {
+        "last_error": "Extron error E$1"
+      }
+    }
+  ]
+}

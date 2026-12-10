@@ -1,0 +1,28 @@
+/* Panel element styles, shared by touch panels and the designer canvas. */
+.cc-page { position: absolute; inset: 0; overflow: hidden; }
+.cc-el {
+  position: absolute; box-sizing: border-box; display: flex; align-items: center; justify-content: center;
+  text-align: center; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-weight: 600; line-height: 1.15; padding: 6px; border-radius: 12px; user-select: none; -webkit-user-select: none;
+  touch-action: none; overflow: hidden; white-space: pre-line;
+}
+.cc-button, .cc-nav, .cc-snapshot { cursor: pointer; transition: background .08s, transform .08s; box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); }
+.cc-button.pressed, .cc-nav.pressed, .cc-snapshot.pressed { transform: scale(.97); filter: brightness(1.25); }
+.cc-snapshot.flash { outline: 3px solid #fff; }
+.cc-label { font-weight: 600; background: transparent; padding: 0 8px; }
+.cc-value { font-weight: 500; font-variant-numeric: tabular-nums; background: rgba(255,255,255,.05); }
+.cc-led { border-radius: 50%; box-shadow: inset 0 0 0 2px rgba(0,0,0,.35); padding: 0; }
+.cc-meter { background: #14171d; padding: 0; border-radius: 6px; }
+.cc-meter .cc-fill { position: absolute; left: 0; bottom: 0; }
+.cc-meter.vertical .cc-fill { width: 100%; height: 0; }
+.cc-meter.horizontal .cc-fill { height: 100%; width: 0; top: 0; }
+.cc-fader { flex-direction: column; gap: 6px; padding: 4px; background: rgba(255,255,255,.04); }
+.cc-fader.horizontal { flex-direction: row; }
+.cc-fader .cc-track { position: relative; flex: 1; width: 22px; margin: 14px 0; background: #14171d; border-radius: 11px; cursor: pointer; }
+.cc-fader.horizontal .cc-track { height: 22px; width: auto; margin: 0 14px; }
+.cc-fader .cc-fill { position: absolute; left: 0; bottom: 0; width: 100%; height: 0; border-radius: 11px; opacity: .85; }
+.cc-fader.horizontal .cc-fill { top: 0; height: 100%; width: 0; }
+.cc-fader .cc-thumb { position: absolute; left: 50%; width: 44px; height: 28px; margin-left: -22px; background: #e9edf3; border-radius: 8px; box-shadow: 0 2px 6px rgba(0,0,0,.5); pointer-events: none; }
+.cc-fader.horizontal .cc-thumb { top: 50%; left: 0; width: 28px; height: 44px; margin: -22px 0 0 0; }
+.cc-fader .cc-readout { min-width: 64px; font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; opacity: .85; white-space: nowrap; }
+.cc-fader .cc-caption { font-size: 13px; opacity: .9; }

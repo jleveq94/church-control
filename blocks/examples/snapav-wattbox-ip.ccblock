@@ -1,0 +1,55 @@
+{
+  "format": "church-control-block",
+  "formatVersion": 1,
+  "id": "snapav-wattbox-ip",
+  "name": "WattBox IP power (telnet)",
+  "manufacturer": "SnapAV",
+  "category": "Power",
+  "version": "1.0.0",
+  "prefix": "WattBox",
+  "description": "IP-controlled WattBox power conditioners and outlets over the WattBox telnet integration protocol (port 23): outlet on/off/reset, reset all, outlet status, voltage, current and power.",
+  "notes": "Turn on the telnet/integration API in the WattBox web page or OvrC and create a user for the control system. The protocol document doesn't give the exact login prompt text, so this block waits for any prompt containing \"Username\" and then \"Password\". Check it on your unit; the log shows each step. Source: SnapAV WattBox Integration Protocol v1.7.",
+  "settings": [
+    { "key": "username", "label": "Username", "type": "string", "default": "wattbox" },
+    { "key": "password", "label": "Password", "type": "password", "default": "" },
+    { "key": "outlets", "label": "Number of outlets", "type": "int", "default": 8, "min": 1, "max": 24, "hint": "As reported by ?OutletCount" },
+    { "key": "resetDelay", "label": "Reset off time (s)", "type": "int", "default": 5, "min": 1, "max": 600 }
+  ],
+  "connection": {
+    "type": "tcp",
+    "port": 23,
+    "delimiter": "\\n",
+    "sendSuffix": "\\n",
+    "pacing": 150,
+    "login": [
+      { "expect": "user", "send": "{username}" },
+      { "expect": "pass", "send": "{password}" }
+    ],
+    "onConnect": ["?Model", "?Firmware", "?OutletStatus", "?PowerStatus"],
+    "keepAlive": { "every": 30, "send": "?Firmware" }
+  },
+  "controls": [
+    { "name": "outlet.{n}", "repeat": { "n": [1, "{outlets}"] }, "type": "bool", "label": "Outlet {n}", "onText": "On", "offText": "Off",
+      "send": "!OutletSet={n},{value|ON:OFF}" },
+    { "name": "outlet.{n}.reset", "repeat": { "n": [1, "{outlets}"] }, "type": "trigger", "label": "Reset outlet {n}",
+      "send": "!OutletSet={n},RESET,{resetDelay}" },
+    { "name": "reset_all", "type": "trigger", "label": "Reset all outlets", "send": "!OutletSet=0,RESET,{resetDelay}" },
+    { "name": "model", "type": "string", "mode": "r" },
+    { "name": "firmware", "type": "string", "mode": "r" },
+    { "name": "volts", "type": "float", "mode": "r", "units": "V", "min": 0, "max": 260, "decimals": 1 },
+    { "name": "amps", "type": "float", "mode": "r", "units": "A", "min": 0, "max": 30, "decimals": 2 },
+    { "name": "watts", "type": "float", "mode": "r", "units": "W", "min": 0, "max": 3600, "decimals": 0 },
+    { "name": "safe_voltage", "type": "bool", "mode": "r", "onText": "OK", "offText": "Fault" }
+  ],
+  "poll": [
+    { "every": 5, "send": "?OutletStatus" },
+    { "every": 15, "send": "?PowerStatus" }
+  ],
+  "feedback": [
+    { "match": "^\\?OutletStatus=(.*)$", "list": { "from": "$1", "split": ",", "control": "outlet.{i}", "map": { "1": true, "0": false } } },
+    { "match": "^\\?Model=(.*)$", "set": { "model": "$1" } },
+    { "match": "^\\?Firmware=(.*)$", "set": { "firmware": "$1" } },
+    { "match": "^\\?PowerStatus=([\\d.]+),([\\d.]+),([\\d.]+),(\\d)", "set": { "amps": "$1", "watts": "$2", "volts": "$3", "safe_voltage": "$4" } },
+    { "match": "^#Error", "set": { "last_error": "The WattBox rejected a command (#Error). See its log page." } }
+  ]
+}

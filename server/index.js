@@ -1,0 +1,318 @@
+// Church Control runtime: serves the designer and the touch panels, runs devices and logic.
+import http from 'node:http';
+import https from 'node:https';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+import { Runtime, DRIVERS } from './runtime.js';
+import { stringOf, positionOf, valueAt } from './engine.js';
+import { startQrcServer } from './qrc-server.js';
+import { makeLogger } from './util.js';
+import { AudioHost } from './audio-host.js';
+import { BlockRegistry } from './blocks/registry.js';
+import { Emulator, DEFAULT_SOURCES, SOURCE_NAMES } from './emulator.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// Emulate mode (npm run emulate): no Mac mini, Dante or devices needed. Uses its own data folder.
+const EMULATE = process.argv.includes('--emulate') || process.env.CC_EMULATE === '1';
+const DATA = path.resolve(process.env.CC_DATA || path.join(ROOT, EMULATE ? 'data-emulator' : 'data'));
+const WEB = path.join(ROOT, 'web');
+const log = makeLogger('server');
+fs.mkdirSync(DATA, { recursive: true });
+
+const DEFAULT_CONFIG = {
+  control: { bindAddress: '0.0.0.0', httpPort: 8080, httpsPort: 8443, certFile: '', keyFile: '', hostname: '' },
+  dante: { interfaceAddress: '' },
+  api: { enabled: true, qrcPort: 1710 },
+  blocks: { allowCode: false },
+  audio: { enabled: true, device: 'Dante Virtual Soundcard', rate: 48000, block: 64, inputs: 64, outputs: 64, backend: 'default', port: 1720 },
+};
+if (EMULATE) {
+  // separate ports, so the emulator can run next to a real install on the same computer
+  DEFAULT_CONFIG.control.httpPort = 8088; DEFAULT_CONFIG.api.qrcPort = 1711; DEFAULT_CONFIG.audio.port = 1721;
+}
+const configFile = path.join(DATA, 'config.json');
+function loadConfig() {
+  let c = {};
+  try { c = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch {}
+  const merged = { control: { ...DEFAULT_CONFIG.control, ...c.control }, dante: { ...DEFAULT_CONFIG.dante, ...c.dante }, api: { ...DEFAULT_CONFIG.api, ...c.api }, audio: { ...DEFAULT_CONFIG.audio, ...c.audio }, blocks: { ...DEFAULT_CONFIG.blocks, ...c.blocks } };
+  if (!fs.existsSync(configFile)) fs.writeFileSync(configFile, JSON.stringify(merged, null, 2));
+  if (process.env.CC_HTTP_PORT) merged.control.httpPort = Number(process.env.CC_HTTP_PORT);
+  if (process.env.CC_QRC_PORT) merged.api.qrcPort = Number(process.env.CC_QRC_PORT);
+  if (process.env.CC_AUDIO_PORT) merged.audio.port = Number(process.env.CC_AUDIO_PORT);
+  if (process.env.CC_AUDIO_BACKEND) merged.audio.backend = process.env.CC_AUDIO_BACKEND; // "null" = no hardware (testing)
+  if (process.env.CC_AUDIO_CHANNELS) merged.audio.inputs = merged.audio.outputs = Number(process.env.CC_AUDIO_CHANNELS);
+  return merged;
+}
+const config = loadConfig();
+const rel = f => (path.isAbsolute(f) ? f : path.join(ROOT, f));
+if (EMULATE) {
+  config.emulate = true;
+  config.audio.emulate = true;
+  config.core = { ...(config.core || {}), name: `Emulator on ${os.hostname().replace(/\.local$/, '')}` };
+}
+const runtime = new Runtime({ dataDir: DATA, config });
+const emulator = EMULATE ? new Emulator() : null;
+runtime.emulator = emulator;
+const engine = runtime.engine;
+const audio = new AudioHost({ root: ROOT, config: config.audio });
+const blocks = new BlockRegistry({ dir: path.join(DATA, 'blocks'), examplesDir: path.join(ROOT, 'blocks', 'examples'), drivers: DRIVERS, allowCode: () => !!config.blocks.allowCode });
+if (EMULATE && !fs.existsSync(path.join(DATA, 'blocks', '.examples-installed'))) {
+  // First emulator run: the emulator is a sandbox on your own computer, so install the example blocks
+  // (including the PJLink code block) so the demo's WattBox, switcher and projector work straight away.
+  config.blocks.allowCode = true;
+  fs.writeFileSync(configFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(configFile, 'utf8')), blocks: { allowCode: true } }, null, 2));
+  for (const ex of blocks.examples()) { const r = await blocks.importText(ex.file, blocks.exampleText(ex.file)); if (!r.ok) log(`example ${ex.file}: ${r.errors[0]}`); }
+  fs.writeFileSync(path.join(DATA, 'blocks', '.examples-installed'), new Date().toISOString());
+}
+await blocks.loadAll();
+runtime.attachAudio(audio);
+// Emulate: what each simulated Dante input plays, and the speaker level (saved between runs)
+const emuFile = path.join(DATA, 'emulator.json');
+const emuState = EMULATE ? (() => { try { return JSON.parse(fs.readFileSync(emuFile, 'utf8')); } catch { return { sources: DEFAULT_SOURCES, monitor: -100 }; } })() : null;
+if (EMULATE) { emuState.monitor = -100; audio.setSim(emuState); } // always start with the speakers muted
+audio.start();
+
+// ---------- HTTP ----------
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.crt': 'application/x-x509-ca-cert' };
+
+function sendJson(res, code, obj) {
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+function sendFile(res, file) {
+  fs.readFile(file, (err, data) => {
+    if (err) { res.writeHead(404); return res.end('Not found'); }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.end(data);
+  });
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let b = '';
+    req.on('data', d => { b += d; if (b.length > 20e6) req.destroy(); });
+    req.on('end', () => { try { resolve(b ? JSON.parse(b) : {}); } catch (e) { reject(e); } });
+  });
+}
+function interfaces() {
+  const out = [];
+  for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
+    for (const a of addrs || []) if (a.family === 'IPv4' && !a.internal) out.push({ name, address: a.address, netmask: a.netmask, mac: a.mac });
+  }
+  return out;
+}
+
+async function handle(req, res) {
+  const url = new URL(req.url, 'http://x');
+  const p = decodeURIComponent(url.pathname);
+  try {
+    if (p === '/') { res.writeHead(302, { Location: '/designer/' }); return res.end(); }
+    if (p.startsWith('/api/')) return await api(req, res, p, url);
+    if (/^\/(p|uci)\/[^/]+\/?$/.test(p)) return sendFile(res, path.join(WEB, 'panel', 'index.html'));
+    if (p === '/ca.crt' && config.control.caFile) return sendFile(res, rel(config.control.caFile));
+    const safe = path.normalize(p).replace(/^(\.\.[/\\])+/, '');
+    let file = path.join(WEB, safe);
+    if (!file.startsWith(WEB)) { res.writeHead(403); return res.end(); }
+    if (p.endsWith('/')) file = path.join(file, 'index.html');
+    return sendFile(res, file);
+  } catch (e) {
+    log('request error', e.message);
+    sendJson(res, 500, { error: e.message });
+  }
+}
+
+function readText(req) {
+  return new Promise((resolve, reject) => { let s = ''; req.setEncoding('utf8'); req.on('data', d => { s += d; if (s.length > 3_000_000) req.destroy(); }); req.on('end', () => resolve(s)); req.on('error', reject); });
+}
+// After a block is imported: tell designers, and redeploy if the running design uses it.
+async function afterImport(r) {
+  if (!r.ok) return r;
+  broadcastAll({ t: 'drivers' });
+  if ((runtime.design.components || []).some(c => c.type === r.type)) {
+    const d = await runtime.deploy(runtime.design);
+    r.redeployed = d.ok;
+    if (d.ok) broadcastAll({ t: 'reload', rev: runtime.rev }); else r.warnings = d.errors;
+  }
+  return r;
+}
+
+async function api(req, res, p, url) {
+  const m = req.method;
+  if (p === '/api/info') return sendJson(res, 200, { emulate: EMULATE, version: JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version, data: DATA });
+  if (p === '/api/emulator' && EMULATE) {
+    if (m === 'PUT') {
+      const body = await readBody(req);
+      if (Array.isArray(body.sources)) for (const src of body.sources) { const i = emuState.sources.findIndex(x => x.ch === src.ch); const v = { ch: Number(src.ch), type: Number(src.type), level: Number(src.level) }; if (i >= 0) emuState.sources[i] = v; else emuState.sources.push(v); }
+      if (body.monitor != null) emuState.monitor = Number(body.monitor);
+      audio.setSim({ sources: body.sources?.map(x => ({ ch: Number(x.ch), type: Number(x.type), level: Number(x.level) })), monitor: body.monitor });
+      fs.writeFileSync(emuFile, JSON.stringify({ sources: emuState.sources }, null, 2));
+    }
+    const devices = [...runtime.engine.components.values()].filter(c => c.emulated && c.emulated !== 'virtual').map(c => ({ id: c.id, type: c.type, label: c.label, mode: c.emulated, status: c.driver?.status?.() }));
+    return sendJson(res, 200, { emulate: true, sources: emuState.sources, names: SOURCE_NAMES, monitor: emuState.monitor, inputs: config.audio.inputs, audio: audio.status(), devices });
+  }
+  if (p === '/api/docs/blocks') { res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' }); return res.end(fs.readFileSync(path.join(ROOT, 'BLOCKS.md'))); }
+  if (p === '/api/design' && m === 'GET') return sendJson(res, 200, runtime.design);
+  if (p === '/api/design' && m === 'PUT') {
+    const body = await readBody(req);
+    const r = await runtime.deploy(body);
+    if (r.ok) broadcastAll({ t: 'reload', rev: runtime.rev });
+    return sendJson(res, r.ok ? 200 : 400, r);
+  }
+  if (p === '/api/check' && m === 'GET') return sendJson(res, 200, { warnings: runtime.checkDesign() });
+  if (p === '/api/drivers') return sendJson(res, 200, Object.values(DRIVERS).map(d => d.info).filter(i => !i.hidden));
+  if (p === '/api/live') return sendJson(res, 200, engine.snapshotMeta());
+  if (p === '/api/audio') return sendJson(res, 200, { ...audio.status(), config: config.audio, built: fs.existsSync(audio.bin) });
+  if (p === '/api/interfaces') return sendJson(res, 200, interfaces());
+  if (p === '/api/config' && m === 'GET') return sendJson(res, 200, config);
+  if (p === '/api/config' && m === 'PUT') {
+    const body = await readBody(req);
+    const next = { control: { ...config.control, ...body.control }, dante: { ...config.dante, ...body.dante }, api: { ...config.api, ...body.api }, audio: { ...config.audio, ...body.audio }, blocks: { ...config.blocks, ...body.blocks } };
+    fs.writeFileSync(configFile, JSON.stringify(next, null, 2));
+    if (body.blocks) { Object.assign(config.blocks, next.blocks); if (config.blocks.allowCode) { await blocks.loadAll(); broadcastAll({ t: 'drivers' }); } }
+    return sendJson(res, 200, { ok: true, note: 'Saved. Restart the runtime for network changes to take effect.' });
+  }
+  // ---- imported blocks ----
+  if (p === '/api/blocks' && m === 'GET') return sendJson(res, 200, { ...blocks.list(), allowCode: !!config.blocks.allowCode, examples: blocks.examples() });
+  if (p === '/api/blocks/import' && m === 'POST') {
+    const text = await readText(req);
+    return sendJson(res, 200, await afterImport(await blocks.importText(url.searchParams.get('name') || '', text)));
+  }
+  let bm;
+  if ((bm = /^\/api\/blocks\/examples\/([^/]+)\/install$/.exec(p)) && m === 'POST') {
+    const f = decodeURIComponent(bm[1]), text = blocks.exampleText(f);
+    if (text == null) return sendJson(res, 404, { ok: false, errors: ['No such example'] });
+    return sendJson(res, 200, await afterImport(await blocks.importText(f, text)));
+  }
+  if ((bm = /^\/api\/blocks\/([a-z0-9-]+)\/export$/.exec(p))) {
+    const f = blocks.exportFile(bm[1]);
+    if (!f) return sendJson(res, 404, { error: 'No such block' });
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${f.filename}"` });
+    return res.end(f.text);
+  }
+  if ((bm = /^\/api\/blocks\/([a-z0-9-]+)$/.exec(p)) && m === 'DELETE') {
+    const users = (runtime.design.components || []).filter(c => c.type === `block:${bm[1]}`).map(c => c.id);
+    if (users.length) return sendJson(res, 409, { ok: false, errors: [`Still used by ${users.join(', ')}. Delete those from the design and deploy first.`] });
+    const ok = blocks.remove(bm[1]);
+    broadcastAll({ t: 'drivers' });
+    return sendJson(res, ok ? 200 : 404, { ok });
+  }
+  if (p === '/api/panel') {
+    const station = url.searchParams.get('station');
+    const panelId = url.searchParams.get('panel');
+    const st = station ? (runtime.design.stations || []).find(s => s.id === station) : null;
+    const panel = (runtime.design.panels || []).find(x => x.id === (st ? st.panelId : panelId));
+    if (!panel) return sendJson(res, 404, { error: station ? `Station "${station}" has no panel` : 'Panel not found' });
+    return sendJson(res, 200, { rev: runtime.rev, station: st ? { id: st.id, name: st.name, pin: st.pin ? true : false, idleSeconds: st.idleSeconds || 0, idlePage: st.idlePage || '' } : null, panel });
+  }
+  if (p === '/api/station-pin' && m === 'POST') {
+    const body = await readBody(req);
+    const st = (runtime.design.stations || []).find(s => s.id === body.station);
+    return sendJson(res, 200, { ok: !!st && (!st.pin || String(st.pin) === String(body.pin)) });
+  }
+  sendJson(res, 404, { error: 'Unknown API' });
+}
+
+const bind = config.control.bindAddress || '0.0.0.0';
+const servers = [];
+const httpServer = http.createServer(handle);
+servers.push(httpServer);
+httpServer.listen(config.control.httpPort, bind, () => log(`Designer: http://${bind === '0.0.0.0' ? 'localhost' : bind}:${config.control.httpPort}/designer/`));
+if (config.control.certFile && config.control.keyFile) {
+  try {
+    const httpsServer = https.createServer({ cert: fs.readFileSync(rel(config.control.certFile)), key: fs.readFileSync(rel(config.control.keyFile)) }, handle);
+    httpsServer.listen(config.control.httpsPort, bind, () => log(`HTTPS on ${bind}:${config.control.httpsPort}`));
+    servers.push(httpsServer);
+  } catch (e) { log(`HTTPS disabled: ${e.message}`); }
+}
+
+// ---------- WebSocket (designer + panels) ----------
+const clients = new Set();
+const stationClients = new Map(); // stationId -> count
+
+function payload(addr) {
+  const meta = engine.getMeta(addr);
+  if (!meta) return null;
+  return { v: meta.value, s: stringOf(meta), p: positionOf(meta) };
+}
+function broadcastAll(msg) { const s = JSON.stringify(msg); for (const c of clients) if (c.readyState === 1) c.send(s); }
+
+function setStationCount(id, delta) {
+  if (!id || !engine.getMeta(`${id}.clients`)) return;
+  const n = Math.max(0, (stationClients.get(id) || 0) + delta);
+  stationClients.set(id, n);
+  engine.update(`${id}.clients`, n, { internal: true });
+  engine.update(`${id}.online`, n > 0, { internal: true });
+}
+
+function attachWs(server) {
+  const wss = new WebSocketServer({ server, path: '/ws' });
+  wss.on('connection', (ws, req) => {
+    runtime.panelClients = clients.size + 1;
+    ws.subs = new Set(); ws.all = false; ws.pending = new Map(); ws.station = null;
+    ws.ip = req.socket.remoteAddress;
+    clients.add(ws);
+    ws.isAlive = true;
+    ws.on('pong', () => { ws.isAlive = true; });
+    ws.on('message', raw => {
+      let m; try { m = JSON.parse(raw); } catch { return; }
+      if (m.t === 'hello') {
+        if (m.station && ws.station !== m.station) { setStationCount(ws.station, -1); ws.station = m.station; setStationCount(m.station, +1); }
+        ws.send(JSON.stringify({ t: 'hello', rev: runtime.rev, design: runtime.design.name }));
+      } else if (m.t === 'sub') {
+        if (m.all) ws.all = true;
+        const vals = {};
+        for (const a of m.addrs || []) { ws.subs.add(a); const pl = payload(a); if (pl) vals[a] = pl; }
+        if (m.all) for (const a of engine.allAddresses()) vals[a] = payload(a);
+        ws.send(JSON.stringify({ t: 'vals', vals }));
+      } else if (m.t === 'unsub') {
+        for (const a of m.addrs || []) ws.subs.delete(a);
+      } else if (m.t === 'set') {
+        const r = engine.set(m.addr, m.value, { ramp: Number(m.ramp) || 0, source: 'panel' });
+        if (!r.ok) ws.send(JSON.stringify({ t: 'error', addr: m.addr, error: r.error }));
+      } else if (m.t === 'setpos') {
+        const meta = engine.getMeta(m.addr);
+        if (meta && Number.isFinite(meta.min) && Number.isFinite(meta.max)) {
+          engine.set(m.addr, valueAt(meta, m.pos), { source: 'panel' });
+        }
+      } else if (m.t === 'step') {
+        const meta = engine.getMeta(m.addr);
+        if (meta && (meta.type === 'float' || meta.type === 'int')) engine.set(m.addr, meta.value + Number(m.by || 0), { source: 'panel' });
+      } else if (m.t === 'touch' && ws.station) {
+        engine.update(`${ws.station}.touch`, !!m.active, { internal: true });
+      }
+    });
+    ws.on('close', () => { clients.delete(ws); runtime.panelClients = clients.size; setStationCount(ws.station, -1); });
+  });
+  return wss;
+}
+for (const s of servers) attachWs(s);
+
+engine.on('change', addr => {
+  for (const ws of clients) if (ws.all || ws.subs.has(addr)) ws.pending.set(addr, true);
+});
+engine.on('structure', () => broadcastAll({ t: 'structure' }));
+setInterval(() => {
+  for (const ws of clients) {
+    if (!ws.pending.size || ws.readyState !== 1) continue;
+    const vals = {};
+    for (const a of ws.pending.keys()) { const pl = payload(a); if (pl) vals[a] = pl; }
+    ws.pending.clear();
+    ws.send(JSON.stringify({ t: 'vals', vals }));
+  }
+}, 30);
+setInterval(() => {
+  for (const ws of clients) { if (!ws.isAlive) { ws.terminate(); continue; } ws.isAlive = false; ws.ping(); }
+}, 10000);
+
+// ---------- External API ----------
+if (config.api.enabled) startQrcServer({ runtime, port: config.api.qrcPort, host: bind });
+
+await runtime.deploy();
+log(`Data folder: ${DATA}`);
+log(`Network ports seen: ${interfaces().map(i => `${i.name} ${i.address}`).join(', ') || 'none'}`);
+
+const shutdown = () => { log('Shutting down'); emulator?.stopAll(); audio.stop(); runtime.shutdown(); process.exit(0); };
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

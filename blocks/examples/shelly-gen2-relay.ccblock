@@ -1,0 +1,25 @@
+{
+  "format": "church-control-block",
+  "formatVersion": 1,
+  "id": "shelly-gen2-relay",
+  "name": "Shelly Plus / Pro relay (HTTP)",
+  "manufacturer": "Shelly",
+  "category": "Power",
+  "version": "1.0.0",
+  "prefix": "Shelly",
+  "description": "Shelly Gen2/Gen3 relays (Plus 1, Plus 2PM, Pro 4PM…) over the local HTTP RPC API: switch each channel and read its state and power.",
+  "notes": "Uses GET /rpc/Switch.Set?id=N&on=true|false and /rpc/Switch.GetStatus?id=N. Turn off the device password (Shelly uses digest authentication, which this profile doesn't do) or keep it on a closed control LAN.",
+  "settings": [
+    { "key": "channels", "label": "Channels", "type": "int", "default": 1, "min": 1, "max": 4 }
+  ],
+  "connection": { "type": "http", "port": 80 },
+  "controls": [
+    { "name": "relay.{n}", "repeat": { "n": [1, "{channels}"] }, "type": "bool", "label": "Relay {n}", "onText": "On", "offText": "Off",
+      "request": { "method": "GET", "path": "/rpc/Switch.Set?id={n-1}&on={value|true:false}" } },
+    { "name": "relay.{n}.watts", "repeat": { "n": [1, "{channels}"] }, "type": "float", "mode": "r", "units": "W", "min": 0, "max": 4000, "decimals": 1 }
+  ],
+  "poll": [
+    { "every": 2, "repeat": { "n": [1, "{channels}"] }, "request": { "method": "GET", "path": "/rpc/Switch.GetStatus?id={n-1}" },
+      "feedback": [ { "json": "output", "set": { "relay.{n}": "$1" } }, { "json": "apower", "set": { "relay.{n}.watts": "$1" } } ] }
+  ]
+}
