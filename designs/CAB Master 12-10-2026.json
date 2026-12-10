@@ -8,7 +8,7 @@
       "label": "FOH booth power (Global Cach\u00e9)",
       "access": "external",
       "config": {
-        "host": "",
+        "host": "10.10.10.32",
         "port": 4998,
         "model": "itach-ip2cc",
         "pollSeconds": 5,
@@ -41,7 +41,7 @@
       "label": "Stage rack power (Global Cach\u00e9)",
       "access": "external",
       "config": {
-        "host": "",
+        "host": "10.10.10.33",
         "port": 4998,
         "model": "itach-ip2cc",
         "pollSeconds": 5,

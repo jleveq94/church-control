@@ -4,10 +4,10 @@ GREEN, RED, GOLD, BLUE = '#1f9d55', '#d64545', '#c9a227', '#3b82f6'
 def relay(label, seq): return {'label': label, 'sequence': seq, 'pulseMs': 500}
 components = [
   {'id': 'FOH_Power', 'type': 'globalcache', 'label': 'FOH booth power (Global Caché)', 'access': 'external',
-   'config': {'host': '', 'port': 4998, 'model': 'itach-ip2cc', 'pollSeconds': 5, 'sequenceStep': 3, 'restoreOnReconnect': True,
+   'config': {'host': '10.10.10.32', 'port': 4998, 'model': 'itach-ip2cc', 'pollSeconds': 5, 'sequenceStep': 3, 'restoreOnReconnect': True,
               'relays': [relay('Audio console (Lowell relay)', True), relay('FOH booth', True), relay('Spare', False)], 'irCommands': [], 'serialCommands': []}},
   {'id': 'Stage_Power', 'type': 'globalcache', 'label': 'Stage rack power (Global Caché)', 'access': 'external',
-   'config': {'host': '', 'port': 4998, 'model': 'itach-ip2cc', 'pollSeconds': 5, 'sequenceStep': 3, 'restoreOnReconnect': True,
+   'config': {'host': '10.10.10.33', 'port': 4998, 'model': 'itach-ip2cc', 'pollSeconds': 5, 'sequenceStep': 3, 'restoreOnReconnect': True,
               'relays': [relay('Stage rack (not EN4 or DMX splitters)', True), relay('Spare', False), relay('Spare', False)], 'irCommands': [], 'serialCommands': []}},
   {'id': 'Lights', 'type': 'block:obsidian-netron-en4', 'label': 'Lighting: Obsidian EN4 (sACN)', 'access': 'external',
    'config': {'host': '', 'port': 5568, 'firstUniverse': 1, 'universes': 1, 'channels': 48, 'scenes': 12, 'priority': 50, 'fps': 30, 'sourceName': 'Church Control CAB'}},
