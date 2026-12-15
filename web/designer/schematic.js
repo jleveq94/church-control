@@ -5,6 +5,8 @@
 // a wire from a control's output (right side) to another control's input (left side) is a control wire.
 import { DSP_KINDS, dspPins, dspConfig } from '/shared/dsp-schema.js';
 import { dspEditor, globalCacheEditor } from './dsp-editors.js';
+import { CAT, LOGIC_LABELS, catOf, controlsOf, prettyName, typeWord } from './catalog.js';
+import { openPicker, closePicker } from './picker.js';
 
 let api = null;
 const view = loadView();
@@ -17,24 +19,8 @@ let wrapEl = null, svgEl = null, vpEl = null, propsEl = null, libSearch = '';
 let nodesById = new Map(), wireEls = [];
 let spaceDown = false;
 
-const SNAP = 8, W = 210, HEADER = 38, ROW = 18;
+const SNAP = 8, W = 210, HEADER = 38, ROW = 18, FOOT = 18;
 const NS = 'http://www.w3.org/2000/svg';
-const CAT = {
-  dante: { color: '#0e7c74', label: 'Dante I/O' },
-  audio: { color: '#2f6fe4', label: 'Audio' },
-  control: { color: '#7a5af8', label: 'Control' },
-  logic: { color: '#a15c07', label: 'Logic' },
-  snapshot: { color: '#16833f', label: 'Snapshots' },
-  device: { color: '#c4320a', label: 'Device' },
-  station: { color: '#475467', label: 'Panel station' },
-  core: { color: '#1b1f27', label: 'Core' },
-  imported: { color: '#0b6e99', label: 'Imported block' },
-};
-const LOGIC_LABELS = { flipflop: 'Flip-flop', delay: 'Delay timer', and: 'AND', or: 'OR', not: 'NOT', startup: 'Startup trigger' };
-const LOGIC_PINS = {
-  flipflop: ['toggle', 'set', 'reset', 'out'], delay: ['in', 'out'], not: ['in', 'out'], startup: ['out'],
-  and: n => [...Array.from({ length: n }, (_, i) => `in.${i + 1}`), 'out'], or: n => [...Array.from({ length: n }, (_, i) => `in.${i + 1}`), 'out'],
-};
 
 // ---------- library ----------
 // The library is a tree of folders. A folder has `items`, sub-`folders`, or both.
@@ -68,17 +54,6 @@ function libIsOpen(path, depth) { return path in libOpen ? libOpen[path] : depth
 function libSetOpen(path, v) { libOpen[path] = v; localStorage.setItem('cc-lib-open', JSON.stringify(libOpen)); }
 
 // ---------- model helpers ----------
-function catOf(type) {
-  if (type === 'dsp-input' || type === 'dsp-output') return 'dante';
-  if (type.startsWith('dsp-')) return 'audio';
-  if (type === 'custom') return 'control';
-  if (type === 'logic') return 'logic';
-  if (type === 'snapshot-bank') return 'snapshot';
-  if (type === 'station') return 'station';
-  if (type === 'core') return 'core';
-  if (type.startsWith('block:')) return 'imported';
-  return 'device';
-}
 function typeLabel(n) {
   if (n.type.startsWith('dsp-')) return DSP_KINDS[n.type.slice(4)]?.label || n.type;
   if (n.type === 'logic') return LOGIC_LABELS[n.obj.config?.kind] || 'Logic';
@@ -88,14 +63,11 @@ function typeLabel(n) {
   return api.drivers.find(d => d.type === n.type)?.label || n.type;
 }
 function liveComp(id) { return api.live.find(c => c.id === id); }
-function controlNames(n) {
-  const lc = liveComp(n.id);
-  if (lc) return lc.controls.map(k => k.name);
-  if (n.type === 'logic') { const k = n.obj.config?.kind || 'flipflop', p = LOGIC_PINS[k]; return typeof p === 'function' ? p(Math.max(2, Number(n.obj.config?.inputs) || 2)) : p; }
-  if (n.type === 'custom') return (n.obj.config?.controls || []).map(c => c.name).filter(Boolean);
-  return [];
-}
-function controlMeta(id, name) { return liveComp(id)?.controls.find(k => k.name === name); }
+// Cached per redraw: a big mixer has thousands of controls.
+let ctrlCache = new Map();
+function controlList(id) { if (!ctrlCache.has(id)) ctrlCache.set(id, controlsOf(api.design, api.live, id)); return ctrlCache.get(id); }
+function controlNames(n) { return controlList(n.id).map(k => k.name); }
+function controlMeta(id, name) { return controlList(id).find(k => k.name === name); }
 
 function allNodes() {
   const d = api.design, out = [];
@@ -118,7 +90,7 @@ function allNodes() {
     }
     n.ctrl = [...used];
     n.audioRows = Math.max(n.ins.length, n.outs.length);
-    n.h = Math.max(56, HEADER + 6 + n.audioRows * ROW + (n.audioRows && n.ctrl.length ? 8 : 0) + n.ctrl.length * ROW + 8);
+    n.h = Math.max(56, HEADER + 6 + n.audioRows * ROW + (n.audioRows && n.ctrl.length ? 8 : 0) + n.ctrl.length * ROW + 8 + FOOT);
   }
   autoPlace(out);
   return out;
@@ -196,7 +168,26 @@ function createAt(item, x, y) {
   }
   obj.ui = { x: snap(x), y: snap(y) };
   sel = new Set([obj.id]); selWire = null;
+  noteRecent(item);
+  draw();
+  clearSpot(obj);
   api.markDirty(); draw(); drawProps();
+  return obj;
+}
+// If a new block lands on top of another, slide it to the nearest clear spot.
+function clearSpot(obj) {
+  const me = nodesById.get(obj.id);
+  if (!me) return;
+  const others = [...nodesById.values()].filter(n => n !== me);
+  const hits = (x, y) => others.some(n => x < n.obj.ui.x + W + 16 && x + W + 16 > n.obj.ui.x && y < n.obj.ui.y + n.h + 16 && y + me.h + 16 > n.obj.ui.y);
+  const x0 = obj.ui.x, y0 = obj.ui.y;
+  if (!hits(x0, y0)) return;
+  for (let r = 1; r < 40; r++) {
+    for (const [dx, dy] of [[0, r], [0, -r], [r, 0], [-r, 0], [r, r], [-r, r], [r, -r], [-r, -r]]) {
+      const x = snap(x0 + dx * 24), y = snap(y0 + dy * 24);
+      if (!hits(x, y)) { obj.ui.x = x; obj.ui.y = y; return; }
+    }
+  }
 }
 
 // Rename a component everywhere it's referenced (wires, audio wires, panels, snapshots, starting values).
@@ -312,7 +303,13 @@ function drawNode(n) {
     if (!meta || meta.mode !== 'r') g.append(el('rect', { x: -5, y: y - 5, width: 10, height: 10, rx: 2, class: 'pin ctrl', 'data-pin': `${n.id}|ctrl|in|${name}` }));
     g.append(el('rect', { x: W - 5, y: y - 5, width: 10, height: 10, rx: 2, class: 'pin ctrl', 'data-pin': `${n.id}|ctrl|out|${name}` }));
   });
-  if (!n.audioRows && !n.ctrl.length) g.append(el('text', { x: W / 2, y: HEADER + 12, class: 'sn-hint', 'text-anchor': 'middle' }, 'select → Control pins to wire it'));
+  // footer: add or remove control pins without leaving the canvas
+  const fy = n.h - FOOT / 2 - 3;
+  const add = el('g', { class: 'sn-add', 'data-addpins': n.id },
+    el('rect', { x: 6, y: fy - 8, width: W - 12, height: 16, rx: 4 }),
+    el('text', { x: W / 2, y: fy + 3.5, 'text-anchor': 'middle' }, n.ctrl.length ? '+ control pins' : '+ add control pins to wire controls'),
+    el('title', {}, 'Choose which controls show as square pins, so you can wire them'));
+  g.append(add);
   return g;
 }
 
@@ -333,6 +330,7 @@ function wireEnds(w) {
 let zoomLabel = null;
 function draw() {
   if (!vpEl) return;
+  ctrlCache = new Map();
   const nodes = allNodes();
   nodesById = new Map(nodes.map(n => [n.id, n]));
   vpEl.innerHTML = '';
@@ -354,6 +352,7 @@ function draw() {
   for (const n of nodes) { const g = drawNode(n); n.g = g; vpEl.append(g); }
   vpEl.append(el('path', { class: 'wire temp', id: 'cc-temp-wire', d: '' }));
   vpEl.append(el('rect', { class: 'marquee', id: 'cc-marquee', x: 0, y: 0, width: 0, height: 0, visibility: 'hidden' }));
+  vpEl.append(el('text', { class: 'wire-hint', id: 'cc-wire-hint', visibility: 'hidden' }));
   applyView();
 }
 
@@ -368,16 +367,76 @@ function refreshWires(ids) {
 
 // ---------- pointer interaction ----------
 let drag = null;
+let lastPointer = null;   // last pointer position over the canvas, for keyboard quick-add
+const HOT_RADIUS = 26;    // screen pixels: how close a pin must be to snap a wire to it
+
+// Pins a wire that started at `from` may end on.
+function wireTargets(from) {
+  const out = [];
+  for (const n of nodesById.values()) {
+    if (from.kind === 'audio') {
+      if (n.id === from.id) continue;
+      const list = from.side === 'out' ? n.ins : n.outs;
+      list.forEach((name, i) => out.push({ id: n.id, kind: 'audio', side: from.side === 'out' ? 'in' : 'out', key: String(i), label: name, pos: pinPos(n, 'audio', from.side === 'out' ? 'in' : 'out', i) }));
+    } else {
+      n.ctrl.forEach((name, i) => {
+        if (from.side === 'out' && controlMeta(n.id, name)?.mode === 'r') return; // read-only controls have no input
+        if (n.id === from.id && name === from.key) return;
+        out.push({ id: n.id, kind: 'ctrl', side: from.side === 'out' ? 'in' : 'out', key: name, label: name, pos: pinPos(n, 'ctrl', from.side === 'out' ? 'in' : 'out', i) });
+      });
+    }
+  }
+  return out;
+}
+const pinEl = t => vpEl.querySelector(`[data-pin="${CSS.escape(`${t.id}|${t.kind}|${t.side}|${t.key}`)}"]`);
+function nodeAt(p) {
+  let hit = null;
+  for (const n of nodesById.values()) if (p.x >= n.obj.ui.x && p.x <= n.obj.ui.x + W && p.y >= n.obj.ui.y && p.y <= n.obj.ui.y + n.h) hit = n;
+  return hit;
+}
+// How many parallel audio wires a Shift-drop would make.
+function multiCount(from, to) {
+  const a = nodesById.get(from.id), b = nodesById.get(to.id);
+  if (!a || !b) return 1;
+  const src = from.side === 'out' ? from : to, dst = from.side === 'out' ? to : from;
+  const sn = nodesById.get(src.id), dn = nodesById.get(dst.id);
+  return Math.max(1, Math.min(sn.outs.length - Number(src.key), dn.ins.length - Number(dst.key)));
+}
+// Where a wire dropped on a block body (not on a pin) goes: the first free input, or the matching output.
+function bodyTarget(from, n) {
+  if (from.kind !== 'audio' || n.id === from.id) return null;
+  if (from.side === 'out') {
+    if (!n.ins.length) return null;
+    const i = n.ins.findIndex((_, k) => !api.design.audioWires.some(w => w.to === n.id && Number(w.toPin) === k + 1));
+    return i < 0 ? { full: true } : { id: n.id, kind: 'audio', side: 'in', key: String(i), label: n.ins[i], pos: pinPos(n, 'audio', 'in', i) };
+  }
+  if (!n.outs.length) return null;
+  const i = Math.min(Number(from.key), n.outs.length - 1);
+  return { id: n.id, kind: 'audio', side: 'out', key: String(i), label: n.outs[i], pos: pinPos(n, 'audio', 'out', i) };
+}
+function setHint(text, p) {
+  const t = document.getElementById('cc-wire-hint');
+  if (!t) return;
+  if (!text) { t.setAttribute('visibility', 'hidden'); return; }
+  t.textContent = text;
+  t.setAttribute('x', p.x + 14 / view.z); t.setAttribute('y', p.y - 10 / view.z);
+  t.setAttribute('font-size', 12 / view.z);
+  t.setAttribute('visibility', 'visible');
+}
+
 function onDown(e) {
+  closePicker();
   if (e.button === 1 || (e.button === 0 && spaceDown)) { drag = { mode: 'pan', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y }; svgEl.setPointerCapture(e.pointerId); e.preventDefault(); return; }
   if (e.button !== 0) return;
-  const pin = e.target.closest('[data-pin]'), wire = e.target.closest('[data-wire]'), node = e.target.closest('[data-node]');
+  const pin = e.target.closest('[data-pin]'), wire = e.target.closest('[data-wire]'), node = e.target.closest('[data-node]'), addPins = e.target.closest('[data-addpins]');
   const p = toWorld(e);
+  if (addPins) { e.preventDefault(); const id = addPins.dataset.addpins; sel = new Set([id]); selWire = null; draw(); drawProps(); pinPicker(id, e.clientX, e.clientY); return; }
   if (pin) {
     const [id, kind, side, key] = pin.dataset.pin.split('|');
     const n = nodesById.get(id);
     const idx = kind === 'audio' ? Number(key) : n.ctrl.indexOf(key);
-    drag = { mode: 'wire', from: { id, kind, side, key }, start: pinPos(n, kind, side, idx) };
+    const from = { id, kind, side, key };
+    drag = { mode: 'wire', from, start: pinPos(n, kind, side, idx), targets: wireTargets(from), hot: null };
     svgEl.classList.add(`wiring-${kind}`, `wiring-from-${side}`);
     svgEl.setPointerCapture(e.pointerId);
     e.preventDefault(); return;
@@ -404,6 +463,7 @@ function onDown(e) {
 }
 
 function onMove(e) {
+  lastPointer = { clientX: e.clientX, clientY: e.clientY };
   if (!drag) return;
   if (drag.mode === 'pan') { view.x = drag.vx + e.clientX - drag.sx; view.y = drag.vy + e.clientY - drag.sy; applyView(); return; }
   const p = toWorld(e);
@@ -415,9 +475,29 @@ function onMove(e) {
     for (const s of drag.starts) { s.n.obj.ui.x = snap(s.x + dx); s.n.obj.ui.y = snap(s.y + dy); s.n.g.setAttribute('transform', `translate(${s.n.obj.ui.x},${s.n.obj.ui.y})`); ids.add(s.n.id); }
     refreshWires(ids);
   } else if (drag.mode === 'wire') {
+    // snap to the nearest compatible pin
+    let best = null, bd = HOT_RADIUS / view.z;
+    for (const t of drag.targets) { const d = Math.hypot(t.pos.x - p.x, t.pos.y - p.y); if (d < bd) { bd = d; best = t; } }
+    let body = null;
+    if (!best) { const n = nodeAt(p); if (n) { body = bodyTarget(drag.from, n) || {}; body.node = n; } }
+    const hot = best || (body && body.id ? body : null);
+    if (drag.hot && drag.hotEl) drag.hotEl.classList.remove('pin-hot');
+    drag.hot = hot; drag.hotEl = hot ? pinEl(hot) : null;
+    drag.hotEl?.classList.add('pin-hot');
+    for (const g of vpEl.querySelectorAll('.sn.drop-hot')) g.classList.remove('drop-hot');
+    if (!best && body) body.node.g?.classList.add('drop-hot');
+    const end = hot ? hot.pos : p;
     const t = document.getElementById('cc-temp-wire');
     t.setAttribute('class', `wire temp ${drag.from.kind}`);
-    t.setAttribute('d', drag.from.side === 'out' ? wirePath(drag.start, p) : wirePath(p, drag.start));
+    t.setAttribute('d', drag.from.side === 'out' ? wirePath(drag.start, end) : wirePath(end, drag.start));
+    let hint = '';
+    if (hot) {
+      hint = `→ ${hot.id} · ${hot.label}`;
+      if (hot.kind === 'audio') { const n = multiCount(drag.from, hot); if (n > 1) hint += e.shiftKey ? `   (all ${n} channels)` : `   ⇧ Shift: wire ${n} channels`; }
+    } else if (body?.full) hint = 'Every input is wired: drop on a pin to replace one';
+    else if (body?.node && drag.from.kind === 'ctrl') hint = `→ ${body.node.id}: choose a control…`;
+    else if (!body) hint = 'Let go on empty space to add a block here';
+    setHint(hint, p);
   } else if (drag.mode === 'marquee') {
     const x = Math.min(p.x, drag.p0.x), y = Math.min(p.y, drag.p0.y), w = Math.abs(p.x - drag.p0.x), hh = Math.abs(p.y - drag.p0.y);
     const m = document.getElementById('cc-marquee');
@@ -436,29 +516,102 @@ function onUp(e) {
   if (d.mode === 'marquee') { document.getElementById('cc-marquee')?.setAttribute('visibility', 'hidden'); drawProps(); }
   if (d.mode === 'wire') {
     document.getElementById('cc-temp-wire')?.setAttribute('d', '');
-    const target = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-pin]');
-    if (target) connect(d.from, target.dataset.pin.split('|'));
+    setHint('');
+    d.hotEl?.classList.remove('pin-hot');
+    for (const g of vpEl.querySelectorAll('.sn.drop-hot')) g.classList.remove('drop-hot');
+    if (e.type === 'pointercancel') return;
+    const p = toWorld(e);
+    if (d.hot) { connect(d.from, d.hot, { count: e.shiftKey && d.hot.kind === 'audio' ? multiCount(d.from, d.hot) : 1 }); return; }
+    const n = nodeAt(p);
+    if (n) {
+      const bt = bodyTarget(d.from, n);
+      if (bt?.full) api.toast(`Every input on ${n.id} is already wired. Drop on a pin to replace that wire.`, true);
+      else if (d.from.kind === 'ctrl') wireToControl(d.from, n.id, e.clientX, e.clientY);
+      else if (!bt) api.toast(d.from.side === 'out' ? `${n.id} has no audio inputs.` : `${n.id} has no audio outputs.`, true);
+      return;
+    }
+    // dropped on empty space: add a block here, already wired
+    quickAdd(e.clientX, e.clientY, p, d.from);
   }
 }
 
-function connect(a, [id, kind, side, key]) {
-  const b = { id, kind, side, key };
+// Wire a control pin to a control on a block chosen from a list (adds the pin if it isn't shown).
+function wireToControl(from, id, cx, cy) {
+  const list = controlList(id).filter(k => from.side === 'in' || k.mode !== 'r');
+  if (!list.length) { api.toast(liveComp(id) ? `${id} has no controls to wire to.` : `Save & Deploy to list ${id}'s controls.`, true); return; }
+  openPicker({ x: cx, y: cy, title: `Wire ${from.id}.${from.key} ${from.side === 'out' ? 'to' : 'from'} a control on ${id}`, placeholder: `Search ${list.length} controls…`,
+    items: list.map(k => ({ label: k.name, sub: typeWord(k), value: k.name })),
+    onPick: it => connect(from, { id, kind: 'ctrl', side: from.side === 'out' ? 'in' : 'out', key: it.value }) });
+}
+
+function connect(a, b, { count = 1, noUndo = false } = {}) {
   if (a.kind !== b.kind) { api.toast('Audio pins connect to audio pins, control pins to control pins.', true); return; }
   if (a.side === b.side) { api.toast(a.side === 'out' ? 'Connect an output (right side) to an input (left side).' : 'Connect an input (left side) to an output (right side).', true); return; }
   const src = a.side === 'out' ? a : b, dst = a.side === 'out' ? b : a;
-  if (src.id === dst.id && kind === 'audio') { api.toast('A block can\'t feed its own input.', true); return; }
+  if (src.id === dst.id && a.kind === 'audio') { api.toast('A block can\'t feed its own input.', true); return; }
   const d = api.design;
-  pushUndo();
-  if (kind === 'audio') {
-    const toPin = Number(dst.key) + 1, fromPin = Number(src.key) + 1;
-    d.audioWires = d.audioWires.filter(w => !(w.to === dst.id && Number(w.toPin) === toPin));
-    d.audioWires.push({ from: src.id, fromPin, to: dst.id, toPin });
+  if (a.kind === 'audio') {
+    if (!noUndo) pushUndo();
+    for (let i = 0; i < count; i++) {
+      const toPin = Number(dst.key) + 1 + i, fromPin = Number(src.key) + 1 + i;
+      d.audioWires = d.audioWires.filter(w => !(w.to === dst.id && Number(w.toPin) === toPin));
+      d.audioWires.push({ from: src.id, fromPin, to: dst.id, toPin });
+    }
+    if (count > 1) api.toast(`Wired ${count} channels: ${src.id} ${Number(src.key) + 1}–${Number(src.key) + count} → ${dst.id} ${Number(dst.key) + 1}–${Number(dst.key) + count}`);
   } else {
     const from = `${src.id}.${src.key}`, to = `${dst.id}.${dst.key}`;
     if (from === to) return;
+    if (!noUndo) pushUndo();
+    // make sure both ends show as pins
+    for (const [id, key] of [[src.id, src.key], [dst.id, dst.key]]) {
+      const n = nodesById.get(id);
+      if (n && !n.ctrl.includes(key)) { const ui = n.obj.ui; ui.pins = [...new Set([...(ui.pins ?? n.ctrl), key])]; }
+    }
     if (!d.wires.some(w => w.from === from && w.to === to)) d.wires.push({ from, to, invert: false });
   }
   selWire = null; api.markDirty(); draw(); drawProps();
+}
+
+// ---------- quick add (search to place a block; optionally wired to a dangling wire) ----------
+function flatLibrary() {
+  const out = [];
+  const walk = (f, path) => { for (const it of f.items || []) out.push({ ...it, path }); for (const sf of f.folders || []) walk(sf, `${path} › ${sf.name}`); };
+  for (const f of library()) walk(f, f.name);
+  return out;
+}
+function itemPins(it) {
+  if (!it.type.startsWith('dsp-')) return { ins: [], outs: [] };
+  const k = it.type.slice(4);
+  return dspPins(k, dspConfig(k, it.config || {}));
+}
+const itemKey = it => `${it.type}|${it.config?.kind || ''}`;
+function recentItems() { try { return JSON.parse(localStorage.getItem('cc-lib-recent')) || []; } catch { return []; } }
+function noteRecent(it) {
+  const list = [{ type: it.type, label: it.label, desc: it.desc, config: it.config }, ...recentItems().filter(x => itemKey(x) !== itemKey(it))].slice(0, 6);
+  localStorage.setItem('cc-lib-recent', JSON.stringify(list));
+}
+
+function quickAdd(cx, cy, p, from) {
+  let items = flatLibrary();
+  if (from?.kind === 'audio') items = items.filter(it => (from.side === 'out' ? itemPins(it).ins.length : itemPins(it).outs.length));
+  const recent = recentItems().map(itemKey);
+  const rows = items.map(it => ({ label: it.label, sub: it.path, color: CAT[catOf(it.type === 'station' ? 'station' : it.type)].color, group: recent.includes(itemKey(it)) ? 'Recent' : it.path.split(' › ')[0], value: it, _r: recent.indexOf(itemKey(it)) }));
+  rows.sort((a, b) => (a._r < 0 ? 99 : a._r) - (b._r < 0 ? 99 : b._r));
+  const title = !from ? 'Add a component here' : from.kind === 'audio' ? `Add a block wired ${from.side === 'out' ? 'from' : 'to'} ${from.id}` : `Add a block, then pick the control to wire`;
+  openPicker({ x: cx, y: cy, title, placeholder: 'Type to search: mixer, eq, relay…', items: rows, hint: '↑↓ to choose · Enter to add · Esc to cancel',
+    onPick: r => {
+      const it = r.value;
+      const pins = itemPins(it);
+      // line the new block's pin up with the end of the wire
+      let x = p.x - 20, y = p.y - 14;
+      if (from?.kind === 'audio') { x = from.side === 'out' ? p.x + 30 : p.x - W - 30; y = p.y - HEADER - 6 - ROW / 2; }
+      const obj = createAt(it, x, y);
+      if (!from) return;
+      if (from.kind === 'audio') {
+        const i = from.side === 'out' ? 0 : Math.min(Number(from.key), pins.outs.length - 1);
+        connect(from, { id: obj.id, kind: 'audio', side: from.side === 'out' ? 'in' : 'out', key: String(Math.max(0, i)) }, { noUndo: true });
+      } else setTimeout(() => wireToControl(from, obj.id, cx, cy), 0);
+    } });
 }
 
 function onWheel(e) {
@@ -490,6 +643,12 @@ function onKey(e) {
   else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); copySel(); paste(); }
   else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); sel = new Set(nodesById.keys()); draw(); drawProps(); }
   else if (e.key === 'f' || e.key === 'F') fit();
+  else if ((e.key === '/' || e.key === 'Tab') && (t === document.body || svgEl?.contains(t))) {
+    e.preventDefault();
+    const r = svgEl.getBoundingClientRect();
+    const at = lastPointer && lastPointer.clientX >= r.left && lastPointer.clientX <= r.right && lastPointer.clientY >= r.top && lastPointer.clientY <= r.bottom ? lastPointer : { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+    quickAdd(at.clientX, at.clientY, toWorld(at));
+  }
   else if (e.key.startsWith('Arrow') && sel.size) {
     e.preventDefault(); pushUndo();
     const step = e.shiftKey ? SNAP * 4 : SNAP, dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0, dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
@@ -499,6 +658,71 @@ function onKey(e) {
 }
 document.addEventListener('keydown', e => api && onKey(e));
 document.addEventListener('keyup', e => api && e.code === 'Space' && onKey(e));
+
+// ---------- control pins picker ----------
+function pinPicker(id, cx, cy) {
+  const n = nodesById.get(id);
+  if (!n) return;
+  const list = controlList(id);
+  if (!list.length) { api.toast(liveComp(id) || id === 'Core' ? `${id} has no controls.` : `${id} has no controls yet. Add some in its properties, or Save & Deploy to list them.`, true); return; }
+  openPicker({ x: cx, y: cy, title: `Control pins on ${id}`, placeholder: `Search ${list.length} controls…`, keepOpen: true,
+    hint: 'Click to show or hide a pin · Esc when done',
+    items: () => { const cur = nodesById.get(id) || n; return list.map(k => ({ label: k.name, sub: typeWord(k), checked: cur.ctrl.includes(k.name), value: k.name })); },
+    onPick: it => {
+      const cur = nodesById.get(id) || n;
+      pushUndo();
+      const ui = cur.obj.ui; ui.pins = [...new Set(ui.pins ?? cur.ctrl)];
+      if (cur.ctrl.includes(it.value)) {
+        if (api.design.wires.some(w => w.from === `${id}.${it.value}` || w.to === `${id}.${it.value}`)) { api.toast('That pin has wires. Delete them first.', true); undo.pop(); return; }
+        ui.pins = ui.pins.filter(x => x !== it.value);
+      } else ui.pins.push(it.value);
+      api.markDirty(); draw(); drawProps();
+    } });
+}
+
+// ---------- right-click menus ----------
+function onContext(e) {
+  e.preventDefault();
+  const node = e.target.closest('[data-node]'), wire = e.target.closest('[data-wire]');
+  const run = it => it.value();
+  if (node) {
+    const id = node.dataset.node, n = nodesById.get(id);
+    if (!sel.has(id)) { sel = new Set([id]); selWire = null; draw(); drawProps(); }
+    const many = sel.size > 1;
+    const items = many ? [
+      { label: `Copy ${sel.size} blocks`, key: '⌘C', value: () => copySel() },
+      { label: `Duplicate ${sel.size} blocks`, key: '⌘D', value: () => { copySel(); paste(); } },
+      { label: `Delete ${sel.size} blocks`, key: '⌫', value: () => deleteNodes([...sel]) },
+    ] : [
+      { label: 'Open control panel', key: 'dbl-click', value: () => openFloat(id) },
+      { label: 'Control pins…', value: () => setTimeout(() => pinPicker(id, e.clientX, e.clientY), 0) },
+      api.addToPanel ? { label: 'Put its controls on a panel…', value: () => setTimeout(() => panelPicker(id, e.clientX, e.clientY), 0) } : null,
+      n.type !== 'core' ? { label: 'Duplicate', key: '⌘D', value: () => { copySel(); paste(); } } : null,
+      n.type !== 'core' ? { label: 'Delete', key: '⌫', value: () => deleteNodes([id]) } : null,
+    ].filter(Boolean);
+    openPicker({ x: e.clientX, y: e.clientY, title: many ? `${sel.size} selected` : id, search: false, items, onPick: run });
+    return;
+  }
+  if (wire) {
+    const w = wire.cc_wire;
+    selWire = w; sel.clear(); draw(); drawProps();
+    const items = [
+      w.kind === 'ctrl' ? { label: w.ref.invert ? 'Don\'t invert' : 'Invert (on ↔ off)', value: () => { pushUndo(); w.ref.invert = !w.ref.invert; api.markDirty(); draw(); drawProps(); } } : null,
+      { label: 'Delete wire', key: '⌫', value: () => onKey({ type: 'keydown', key: 'Delete', preventDefault() {}, target: document.body }) },
+    ].filter(Boolean);
+    openPicker({ x: e.clientX, y: e.clientY, title: w.kind === 'audio' ? 'Audio wire' : 'Control wire', search: false, items, onPick: run });
+    return;
+  }
+  quickAdd(e.clientX, e.clientY, toWorld(e));
+}
+
+// Pick a panel page for a block's controls.
+function panelPicker(id, cx, cy) {
+  const pages = [];
+  for (const p of api.design.panels) for (const pg of p.pages || []) pages.push({ label: `${p.name} › ${pg.name}`, sub: `${pg.elements?.length || 0} elements`, value: { panel: p.id, page: pg.id } });
+  pages.push({ label: '+ New panel', sub: 'Make a new panel for it', value: { panel: null } });
+  openPicker({ x: cx, y: cy, title: `Put ${id} on a panel page`, items: pages, search: pages.length > 6, onPick: it => api.addToPanel(id, it.value) });
+}
 
 // ---------- properties panel ----------
 function drawProps() {
@@ -529,14 +753,17 @@ function drawProps() {
   }
   if (!sel.size) {
     pad.append(h('h2', {}, 'Schematic'),
-      h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Drag components from the library onto the canvas. Drag from a pin to another pin to wire them. Save & Deploy runs the design on this Mac mini.'),
+      h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Add blocks from the library, or double-click the canvas (or press /) and type what you want. Drag from a pin to wire it. Save & Deploy runs the design on this Mac mini.'),
       h('table', { class: 't' }, [
-        ['Wire', 'drag pin → pin'], ['Pan', 'scroll, or hold Space and drag'], ['Zoom', '⌘/Ctrl + scroll, or pinch'], ['Select several', 'drag a box, or Shift-click'],
+        ['Add a block', 'double-click the canvas, / or Tab, then type'], ['Add a block already wired', 'drag a wire out of a pin, let go on empty space'],
+        ['Wire', 'drag pin → pin (it snaps to the nearest pin)'], ['Wire to the next free input', 'drop the wire anywhere on a block'], ['Wire every channel', 'hold Shift as you let go'],
+        ['Insert into a wire', 'drop a library block on an audio wire'], ['Wire controls', '+ control pins on a block, then drag ■ → ■'], ['More actions', 'right-click a block, wire or the canvas'],
+        ['Pan', 'scroll, or hold Space and drag'], ['Zoom', '⌘/Ctrl + scroll, or pinch'], ['Select several', 'drag a box, or Shift-click'],
         ['Control panel', 'double-click a block'], ['Copy / paste / duplicate', '⌘C · ⌘V · ⌘D'], ['Undo / redo', '⌘Z · ⇧⌘Z'], ['Delete', 'Delete key'], ['Fit to screen', 'F'], ['Nudge', 'arrow keys'],
       ].map(([a, b]) => h('tr', {}, h('td', {}, a), h('td', { class: 'muted' }, b)))),
       h('h3', {}, 'Pins'),
       h('div', { class: 'muted', style: { fontSize: '13px' } }, '● Round pins carry audio. Each audio input takes one wire; an output can feed many.'),
-      h('div', { class: 'muted', style: { fontSize: '13px', marginTop: '4px' } }, '■ Square pins are controls. Wire a control\'s right side to another control\'s left side and the second follows the first. Choose which controls show as pins in a block\'s properties.'));
+      h('div', { class: 'muted', style: { fontSize: '13px', marginTop: '4px' } }, '■ Square pins are controls. Wire a control\'s right side to another control\'s left side and the second follows the first. Click "+ control pins" on a block to choose which controls show.'));
     return;
   }
   const id = [...sel][0], n = nodesById.get(id);
@@ -597,8 +824,9 @@ function drawProps() {
     paint();
     pad.append(filter, list);
   }
-  pad.append(h('div', { style: { display: 'flex', gap: '8px', marginTop: '14px' } },
+  pad.append(h('div', { style: { display: 'flex', gap: '8px', marginTop: '14px', flexWrap: 'wrap' } },
     h('button', { class: 'ghost small', onclick: () => openFloat(id) }, 'Open control panel'),
+    api.addToPanel && n.type !== 'station' ? h('button', { class: 'ghost small', title: 'Make touch-panel controls for this block (faders, buttons, meters) on a panel page', onclick: e => panelPicker(id, e.clientX, e.clientY) }, 'Put on a panel…') : null,
     n.type !== 'core' ? h('button', { class: 'ghost small danger', onclick: () => deleteNodes([id]) }, 'Delete') : null));
 }
 
@@ -673,7 +901,9 @@ export function renderSchematic(main, theApi) {
       return el;
     };
     let any = false;
-    for (const f of library()) { const el = folder(f, f.name, 0); if (el) { libList.append(el); any = true; } }
+    const recent = recentItems();
+    const tree = recent.length ? [{ name: 'Recent', items: recent }, ...library()] : library();
+    for (const f of tree) { const el = folder(f, f.name, 0); if (el) { libList.append(el); any = true; } }
     if (!any) libList.append(h('div', { class: 'muted', style: { fontSize: '12px', padding: '6px 8px' } }, 'No components match.'));
   };
   paintLib();
@@ -698,18 +928,39 @@ export function renderSchematic(main, theApi) {
   svgEl.addEventListener('dblclick', e => {
     const t = document.elementFromPoint(e.clientX, e.clientY);
     const node = t?.closest?.('[data-node]');
-    if (node && !t.closest('[data-pin]')) openFloat(node.dataset.node);
+    if (node && !t.closest('[data-pin]') && !t.closest('[data-addpins]')) openFloat(node.dataset.node);
+    else if (!node && !t?.closest?.('[data-wire]')) quickAdd(e.clientX, e.clientY, toWorld(e));
   });
+  svgEl.addEventListener('contextmenu', onContext);
   // Safari trackpad pinch
   let gz = 1;
   svgEl.addEventListener('gesturestart', e => { e.preventDefault(); gz = 1; });
   svgEl.addEventListener('gesturechange', e => { e.preventDefault(); const r = svgEl.getBoundingClientRect(); zoomAt(e.scale / gz, e.clientX - r.left, e.clientY - r.top); gz = e.scale; });
-  wrapEl.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('application/x-cc-item')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+  // Dropping a library block on an audio wire puts it in the middle of that wire.
+  const wireUnder = e => { const w = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-wire]')?.cc_wire; return w?.kind === 'audio' ? w : null; };
+  const clearHotWire = () => vpEl.querySelectorAll('.wire.drop-hot').forEach(x => x.classList.remove('drop-hot'));
+  wrapEl.addEventListener('dragover', e => {
+    if (!e.dataTransfer.types.includes('application/x-cc-item')) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+    clearHotWire();
+    const w = wireUnder(e);
+    if (w) wireEls.find(x => x.w.ref === w.ref)?.vis.classList.add('drop-hot');
+  });
+  wrapEl.addEventListener('dragleave', clearHotWire);
   wrapEl.addEventListener('drop', e => {
     const raw = e.dataTransfer.getData('application/x-cc-item'); if (!raw) return;
-    e.preventDefault();
-    const p = toWorld(e);
-    createAt(JSON.parse(raw), p.x - 20, p.y - 14);
+    e.preventDefault(); clearHotWire();
+    const it = JSON.parse(raw), p = toWorld(e), w = wireUnder(e), pins = itemPins(it);
+    if (w && pins.ins.length && pins.outs.length) {
+      const obj = createAt(it, p.x - W / 2, p.y - HEADER - 6 - ROW / 2);
+      const d = api.design, ref = w.ref;
+      d.audioWires = d.audioWires.filter(x => x !== ref);
+      d.audioWires.push({ from: ref.from, fromPin: ref.fromPin, to: obj.id, toPin: 1 }, { from: obj.id, fromPin: 1, to: ref.to, toPin: ref.toPin });
+      api.markDirty(); draw(); drawProps();
+      api.toast(`Inserted ${obj.id} between ${ref.from} and ${ref.to}.`);
+      return;
+    }
+    createAt(it, p.x - 20, p.y - 14);
   });
   zoomLabel = h('span', { class: 'muted', style: { minWidth: '44px', textAlign: 'center', fontSize: '12px' } });
   const r = svgEl;
