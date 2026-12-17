@@ -317,3 +317,5 @@ log(`Network ports seen: ${interfaces().map(i => `${i.name} ${i.address}`).join(
 const shutdown = () => { log('Shutting down'); emulator?.stopAll(); audio.stop(); runtime.shutdown(); process.exit(0); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+// Started by the Mac app: if the app goes away without stopping us (crash, force quit), stop too.
+if (process.env.CC_APP === '1') { const parent = process.ppid; setInterval(() => { if (process.ppid !== parent) shutdown(); }, 2000).unref(); }
