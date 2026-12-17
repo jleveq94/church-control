@@ -1,6 +1,6 @@
 {
   "name": "church-control",
-  "version": "0.8.0",
+  "version": "1.0.0",
   "description": "Simple Q-SYS-style control and audio processing system: devices, DSP, logic, snapshots and touch panels served by URL.",
   "type": "module",
   "main": "server/index.js",

@@ -47,7 +47,8 @@ function loadConfig() {
   return merged;
 }
 const config = loadConfig();
-const rel = f => (path.isAbsolute(f) ? f : path.join(ROOT, f));
+// Relative paths in settings: "data/..." means the data folder (which the Mac app keeps in Application Support).
+const rel = f => (path.isAbsolute(f) ? f : /^data[\\/]/.test(f) ? path.join(DATA, f.slice(5)) : path.join(ROOT, f));
 if (EMULATE) {
   config.emulate = true;
   config.audio.emulate = true;
@@ -316,3 +317,5 @@ log(`Network ports seen: ${interfaces().map(i => `${i.name} ${i.address}`).join(
 const shutdown = () => { log('Shutting down'); emulator?.stopAll(); audio.stop(); runtime.shutdown(); process.exit(0); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+// Started by the Mac app: if the app goes away without stopping us (crash, force quit), stop too.
+if (process.env.CC_APP === '1') { const parent = process.ppid; setInterval(() => { if (process.ppid !== parent) shutdown(); }, 2000).unref(); }

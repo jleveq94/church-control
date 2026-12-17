@@ -1,10 +1,10 @@
 // Church Control designer: devices, wiring, panels (UCIs), stations, settings.
-import { renderElement, addressesFor, ELEMENT_TYPES } from '/shared/render.js';
 import { Live } from '/shared/live.js';
 import { DSP_KINDS, dspPins, dspConfig } from '/shared/dsp-schema.js';
 import { renderSchematic, refreshSchematic } from './schematic.js';
 import { renderBlocks, blockConfigEditor, pickAndImport, dropTarget } from './blocks-ui.js';
 import { renderEmulator, designFileButtons } from './emulator-ui.js';
+import { renderPanels, panelCanvasNodes, addComponentToPanel } from './panel-editor.js';
 
 // ---------- tiny DOM helper ----------
 function h(tag, attrs = {}, ...kids) {
@@ -30,15 +30,7 @@ function toast(msg, err = false, ms = 3500) {
 
 // ---------- state ----------
 let design = null, live = [], values = {}, drivers = [], dirty = false, tab = 'schematic', info = { emulate: false };
-let selComp = null, selPanel = null, selPage = null, selEl = null, preview = false;
-const PANEL_SIZES = [
-  { label: 'Crestron TSW-1060 / TSW-1070 (1280 × 800)', w: 1280, h: 800 },
-  { label: 'iPad Air / iPad 11" landscape (1180 × 820)', w: 1180, h: 820 },
-  { label: 'iPad Pro 13" landscape (1376 × 1032)', w: 1376, h: 1032 },
-  { label: 'iPad mini landscape (1133 × 744)', w: 1133, h: 744 },
-  { label: 'Crestron TS-1070 (1920 × 1200)', w: 1920, h: 1200 },
-  { label: 'Phone portrait (390 × 844)', w: 390, h: 844 },
-];
+let selComp = null;
 
 function markDirty() { dirty = true; $('#deployBtn').classList.add('dirty'); }
 function compDef(id) { return design.components.find(c => c.id === id); }
@@ -98,7 +90,7 @@ const liveConn = new Live({
       document.querySelectorAll(`[data-live="${CSS.escape(a)}"]`).forEach(n => { n.textContent = pl.s === '' && typeof pl.v === 'boolean' ? String(pl.v) : (pl.s ?? String(pl.v)); });
       document.querySelectorAll(`[data-livein="${CSS.escape(a)}"]`).forEach(n => n.cc_set?.(pl));
     }
-    canvasNodes.forEach(n => n.cc_addrs?.forEach(a => { if (a in vals) n.cc_update(a, vals[a]); }));
+    if (tab === 'panels') panelCanvasNodes().forEach(n => n.cc_addrs?.forEach(a => { if (a in vals) n.cc_update(a, vals[a]); }));
   },
   onMessage: async m => {
     if (m.t === 'structure') { await refreshLive(); if (tab === 'devices') render(); else refreshSchematic(); }
@@ -117,8 +109,7 @@ function renderTabs() {
 function render() {
   renderTabs();
   const main = $('#main'); main.innerHTML = '';
-  canvasNodes = [];
-  ({ schematic: m => renderSchematic(m, schematicApi), devices: renderDevices, audio: renderAudio, wiring: renderWiring, panels: renderPanels, stations: renderStations, blocks: m => renderBlocks(m, blocksApi), emulator: m => renderEmulator(m, blocksApi), settings: renderSettings })[tab](main);
+  ({ schematic: m => renderSchematic(m, schematicApi), devices: renderDevices, audio: renderAudio, wiring: renderWiring, panels: m => renderPanels(m, panelApi), stations: renderStations, blocks: m => renderBlocks(m, blocksApi), emulator: m => renderEmulator(m, blocksApi), settings: renderSettings })[tab](main);
 }
 
 // ---------- reusable editors ----------
@@ -265,6 +256,14 @@ const schematicApi = {
   pickImport: () => pickAndImport(blocksApi),
   dropTarget: el => dropTarget(el, blocksApi),
 };
+// What the panel (UCI) builder needs from the designer.
+const panelApi = {
+  get design() { return design; }, get live() { return live; }, get drivers() { return drivers; }, values,
+  h, field, text, select, color, check, toast, markDirty,
+  send: m => liveConn.send(m),
+  tab: () => tab, setTab: t => { tab = t; render(); }, render: () => render(),
+};
+schematicApi.addToPanel = (id, target) => addComponentToPanel(panelApi, id, target);
 const blocksApi = {
   h, field, text, select, check, toast, markDirty,
   design: () => design, drivers: () => drivers, reloadDrivers, render: () => render(), reload: () => loadAll(),
@@ -512,210 +511,6 @@ function renderAudio(main) {
   main.append(h('div', { class: 'col fill', style: { overflow: 'auto' } }, pad));
 }
 
-// ---------- Panels (UCI builder) ----------
-let canvasNodes = [];
-function panelDef() { return design.panels.find(p => p.id === selPanel); }
-function pageDef() { return panelDef()?.pages.find(p => p.id === selPage); }
-
-function newPanel() {
-  const size = PANEL_SIZES[0];
-  const p = { id: `panel-${uid()}`, name: `Panel ${design.panels.length + 1}`, width: size.w, height: size.h, background: '#0d0f13', pages: [{ id: uid(), name: 'Home', elements: [] }] };
-  design.panels.push(p);
-  selPanel = p.id; selPage = p.pages[0].id; selEl = null;
-  markDirty(); render();
-}
-
-function renderPanels(main) {
-  if (!panelDef()) { selPanel = design.panels[0]?.id || null; selPage = design.panels[0]?.pages[0]?.id || null; }
-  const p = panelDef();
-  if (p && !pageDef()) selPage = p.pages[0]?.id;
-  // left: panels, pages, palette
-  const left = h('div', { class: 'col left' });
-  const lp = h('div', { class: 'pad' }, h('h2', {}, 'Panels'));
-  const plist = h('div', { class: 'list' });
-  for (const x of design.panels) plist.append(h('div', { class: `item${x.id === selPanel ? ' sel' : ''}`, onclick: () => { selPanel = x.id; selPage = x.pages[0]?.id; selEl = null; render(); } }, h('div', {}, h('div', {}, x.name), h('div', { class: 'sub' }, `${x.width} × ${x.height} · ${x.pages.length} page(s)`))));
-  lp.append(plist, h('button', { class: 'ghost small', onclick: newPanel }, '+ New panel'));
-  left.append(lp);
-  if (p) {
-    const pg = h('div', { class: 'pad', style: { paddingTop: 0 } }, h('h3', {}, 'Pages'));
-    const pgl = h('div', { class: 'list' });
-    p.pages.forEach((x, i) => pgl.append(h('div', { class: `item${x.id === selPage ? ' sel' : ''}`, onclick: () => { selPage = x.id; selEl = null; render(); } },
-      h('div', { style: { flex: 1 } }, x.name),
-      i > 0 ? h('button', { class: 'ghost small', title: 'Move up', onclick: e => { e.stopPropagation(); p.pages.splice(i - 1, 0, p.pages.splice(i, 1)[0]); markDirty(); render(); } }, '↑') : null)));
-    pg.append(pgl, h('button', { class: 'ghost small', onclick: () => { const np = { id: uid(), name: `Page ${p.pages.length + 1}`, elements: [] }; p.pages.push(np); selPage = np.id; selEl = null; markDirty(); render(); } }, '+ Add page'));
-    left.append(pg);
-    const pal = h('div', { class: 'pad palette', style: { paddingTop: 0 } }, h('h3', {}, 'Add element'));
-    for (const [type, def] of Object.entries(ELEMENT_TYPES)) pal.append(h('button', { class: 'ghost', disabled: !pageDef(), onclick: () => addElement(type) }, def.label));
-    left.append(pal);
-  }
-  // center: toolbar + canvas
-  const center = h('div', { class: 'col fill', style: { display: 'flex', flexDirection: 'column' } });
-  if (!p) {
-    center.append(h('div', { class: 'pad' }, h('p', {}, 'No panels yet.'), h('button', { class: 'primary', onclick: newPanel }, 'Create a panel')));
-    main.append(left, center);
-    return;
-  }
-  const station = design.stations.find(s => s.panelId === p.id);
-  center.append(h('div', { class: 'toolbar' },
-    h('label', {}, h('input', { type: 'checkbox', checked: preview, onchange: e => { preview = e.target.checked; selEl = null; render(); } }), ' Live test mode'),
-    h('span', { class: 'muted' }, preview ? 'Buttons and faders control the real system.' : 'Drag to move, corner to resize, arrows to nudge, Delete to remove.'),
-    h('span', { class: 'spacer' }),
-    h('a', { href: `/uci/${encodeURIComponent(p.id)}`, target: '_blank' }, 'Open panel in new tab'),
-    station ? h('a', { href: `/p/${encodeURIComponent(station.id)}`, target: '_blank', style: { marginLeft: '10px' } }, `Station: ${station.id}`) : null));
-  const wrap = h('div', { class: 'canvas-wrap' });
-  center.append(wrap);
-  requestAnimationFrame(() => drawCanvas(wrap));
-  // right: properties
-  const right = h('div', { class: 'col right' }, h('div', { class: 'pad' }, propsEditor()));
-  main.append(left, center, right);
-}
-
-function addElement(type) {
-  const page = pageDef(), p = panelDef();
-  const def = ELEMENT_TYPES[type];
-  const n = page.elements.length;
-  const el = { id: uid(), type, x: Math.min(p.width - def.w, 40 + (n % 6) * 24), y: Math.min(p.height - def.h, 40 + (n % 6) * 24), w: def.w, h: def.h, bind: '', style: {}, ...structuredClone(def.defaults) };
-  if (type === 'nav') el.page = p.pages[0]?.name || '';
-  page.elements.push(el);
-  selEl = el.id;
-  markDirty(); render();
-}
-
-function drawCanvas(wrap) {
-  const p = panelDef(), page = pageDef();
-  if (!p || !page) return;
-  const avail = Math.max(200, wrap.clientWidth - 48);
-  const scale = Math.min(1, avail / p.width);
-  const outer = h('div', { style: { width: `${p.width * scale}px`, height: `${p.height * scale}px`, flex: 'none' } });
-  const canvas = h('div', { class: `canvas${preview ? '' : ' editing'}`, style: { width: `${p.width}px`, height: `${p.height}px`, transform: `scale(${scale})`, transformOrigin: '0 0', background: page.background || p.background || '#0d0f13' } });
-  outer.append(canvas);
-  wrap.innerHTML = '';
-  wrap.append(outer);
-  canvasNodes = [];
-  const ctx = {
-    interactive: preview,
-    send: msg => liveConn.send(msg),
-    navigate: name => { const t = p.pages.find(x => x.name === name); if (t) { selPage = t.id; render(); } },
-    currentPage: () => page.name,
-  };
-  for (const el of page.elements) {
-    const n = renderElement(el, ctx);
-    n.cc_addrs = addressesFor(el);
-    n.cc_addrs.forEach(a => values[a] && n.cc_update(a, values[a]));
-    if (!preview) attachEditHandlers(n, el, scale, p);
-    if (el.id === selEl && !preview) { n.classList.add('sel'); n.append(resizeHandle(n, el, scale, p)); }
-    canvas.append(n);
-    canvasNodes.push(n);
-  }
-  if (!preview) canvas.addEventListener('pointerdown', e => { if (e.target === canvas) { selEl = null; render(); } });
-}
-
-const SNAP = 8;
-const snap = v => Math.round(v / SNAP) * SNAP;
-function attachEditHandlers(node, el, scale, p) {
-  node.addEventListener('pointerdown', e => {
-    if (e.target.classList.contains('handle')) return;
-    e.preventDefault(); e.stopPropagation();
-    if (selEl !== el.id) { selEl = el.id; render(); return; }
-    const sx = e.clientX, sy = e.clientY, ox = el.x, oy = el.y;
-    node.setPointerCapture(e.pointerId);
-    const move = ev => {
-      el.x = Math.max(0, Math.min(p.width - el.w, snap(ox + (ev.clientX - sx) / scale)));
-      el.y = Math.max(0, Math.min(p.height - el.h, snap(oy + (ev.clientY - sy) / scale)));
-      node.style.left = `${el.x}px`; node.style.top = `${el.y}px`;
-    };
-    const up = () => { node.removeEventListener('pointermove', move); node.removeEventListener('pointerup', up); markDirty(); refreshProps(); };
-    node.addEventListener('pointermove', move);
-    node.addEventListener('pointerup', up);
-  });
-}
-function resizeHandle(node, el, scale, p) {
-  const hd = h('div', { class: 'handle' });
-  hd.addEventListener('pointerdown', e => {
-    e.preventDefault(); e.stopPropagation();
-    const sx = e.clientX, sy = e.clientY, ow = el.w, oh = el.h;
-    hd.setPointerCapture(e.pointerId);
-    const move = ev => {
-      el.w = Math.max(16, Math.min(p.width - el.x, snap(ow + (ev.clientX - sx) / scale)));
-      el.h = Math.max(16, Math.min(p.height - el.y, snap(oh + (ev.clientY - sy) / scale)));
-      node.style.width = `${el.w}px`; node.style.height = `${el.h}px`;
-    };
-    const up = () => { hd.removeEventListener('pointermove', move); hd.removeEventListener('pointerup', up); markDirty(); render(); };
-    hd.addEventListener('pointermove', move);
-    hd.addEventListener('pointerup', up);
-  });
-  return hd;
-}
-function refreshProps() { const r = document.querySelector('.col.right .pad'); if (r) { r.innerHTML = ''; r.append(propsEditor()); } }
-
-document.addEventListener('keydown', e => {
-  if (tab !== 'panels' || preview || !selEl || ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
-  const page = pageDef(); const el = page?.elements.find(x => x.id === selEl); if (!el) return;
-  const step = e.shiftKey ? 1 : SNAP;
-  if (e.key === 'Delete' || e.key === 'Backspace') { page.elements = page.elements.filter(x => x !== el); selEl = null; markDirty(); render(); e.preventDefault(); return; }
-  const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
-  if (d) { el.x = Math.max(0, el.x + d[0]); el.y = Math.max(0, el.y + d[1]); markDirty(); render(); e.preventDefault(); }
-});
-
-function propsEditor() {
-  const p = panelDef(), page = pageDef();
-  const box = h('div');
-  const el = page?.elements.find(x => x.id === selEl);
-  const rerender = () => render();
-  if (!el) {
-    if (!p) return box;
-    box.append(h('h2', {}, 'Panel'), field('Name', text(p, 'name')),
-      field('Screen size', select({ s: `${p.width}x${p.height}` }, 's', [...PANEL_SIZES.map(s => [`${s.w}x${s.h}`, s.label]), ...(PANEL_SIZES.some(s => p.width === s.w && p.height === s.h) ? [] : [[`${p.width}x${p.height}`, `Custom (${p.width} × ${p.height})`]])])),
-      h('div', { class: 'row' }, field('Width', text(p, 'width', { type: 'number', after: rerender })), field('Height', text(p, 'height', { type: 'number', after: rerender }))),
-      field('Background', color(p, 'background', '#0d0f13', rerender)));
-    // make size preset work
-    box.querySelector('select').onchange = e => { const [w, hh] = e.target.value.split('x').map(Number); p.width = w; p.height = hh; markDirty(); render(); };
-    if (page) box.append(h('h2', { style: { marginTop: '20px' } }, 'Page'), field('Page name', text(page, 'name', { after: () => {} }), 'Page buttons and stations refer to pages by name.'),
-      h('button', { class: 'ghost small', onclick: () => { const c = structuredClone(page); c.id = uid(); c.name += ' copy'; c.elements.forEach(x => x.id = uid()); p.pages.push(c); selPage = c.id; markDirty(); render(); } }, 'Duplicate page'), ' ',
-      p.pages.length > 1 ? h('button', { class: 'ghost small danger', onclick: () => { if (confirm(`Delete page ${page.name}?`)) { p.pages = p.pages.filter(x => x !== page); selPage = p.pages[0].id; markDirty(); render(); } } }, 'Delete page') : null);
-    box.append(h('h2', { style: { marginTop: '20px' } }, ''), h('button', { class: 'ghost small danger', onclick: () => { if (confirm(`Delete panel ${p.name}?`)) { design.panels = design.panels.filter(x => x !== p); selPanel = null; markDirty(); render(); } } }, 'Delete panel'));
-    return box;
-  }
-  el.style ||= {};
-  box.append(h('h2', {}, ELEMENT_TYPES[el.type]?.label || el.type));
-  if (!['meter', 'led'].includes(el.type)) box.append(field('Text', text(el, 'label', { after: rerender })));
-  if (!['label', 'nav', 'snapshot'].includes(el.type)) {
-    const bindIn = text(el, 'bind', { list: 'addrList', placeholder: 'Component.control', after: rerender });
-    bindIn.setAttribute('list', 'addrList');
-    const meta = findMeta(el.bind);
-    box.append(field('Control', bindIn, el.bind ? (meta ? `${meta.type}${meta.mode === 'r' ? ', read-only' : ''} · now ${values[el.bind]?.s ?? meta.string}` : 'Not found in the running design (deploy first?)') : 'Pick from the list or type an address.'));
-  }
-  if (el.type === 'button') {
-    box.append(field('Behavior', select(el, 'mode', [['toggle', 'Toggle (on/off)'], ['momentary', 'Momentary (on while held)'], ['trigger', 'Trigger (fire once)'], ['set', 'Set a value (radio button)'], ['step', 'Step up/down']], rerender)));
-    if (el.mode === 'set') box.append(field('Value to set', text(el, 'value'), 'Lights up while the control equals this value. Several buttons with different values act as radio buttons.'));
-    if (el.mode === 'step') box.append(field('Step by', text(el, 'step', { type: 'number' }), 'e.g. 1 or -1 (dB for gain controls)'));
-    if ((el.mode || 'toggle') === 'toggle') box.append(field('Light when off', check(el, 'invert', rerender), 'For mute controls: the button lights when the sound is ON (mute = false).'));
-    box.append(field('Show value', check(el, 'showValue', rerender)));
-  }
-  if (el.type === 'fader' || el.type === 'meter') box.append(field('Orientation', select(el, 'orientation', [['vertical', 'Vertical'], ['horizontal', 'Horizontal']], rerender)));
-  if (el.type === 'nav') box.append(field('Go to page', select(el, 'page', p.pages.map(x => x.name), rerender)));
-  if (el.type === 'snapshot') {
-    box.append(field('Snapshot bank', select(el, 'bank', ['', ...design.components.filter(c => c.type === 'snapshot-bank').map(c => c.id)], rerender)),
-      field('Snapshot number', text(el, 'index', { type: 'number', min: 1, max: 24, after: rerender })),
-      field('Hold 2 s to save', check(el, 'allowSave')));
-  }
-  box.append(h('h3', {}, 'Look'),
-    h('div', { class: 'row' }, field('On color', color(el.style, 'onColor', '#2f7df6', rerender)), field('Off color', color(el.style, 'offColor', '#2a2f3a', rerender))),
-    h('div', { class: 'row' }, field('Text color', color(el.style, 'textColor', '#f2f4f8', rerender)), field('Text size', text(el.style, 'fontSize', { type: 'number', placeholder: el.type === 'label' ? '22' : '18', after: rerender }))),
-    h('div', { class: 'row' }, field('Corner radius', text(el.style, 'radius', { type: 'number', placeholder: '12', after: rerender })), el.type === 'label' ? field('Align', select(el.style, 'align', ['center', 'left', 'right'], rerender)) : h('div')),
-    h('h3', {}, 'Position'),
-    h('div', { class: 'row' }, field('X', text(el, 'x', { type: 'number', after: rerender })), field('Y', text(el, 'y', { type: 'number', after: rerender }))),
-    h('div', { class: 'row' }, field('W', text(el, 'w', { type: 'number', after: rerender })), field('H', text(el, 'h', { type: 'number', after: rerender }))),
-    h('div', {}, h('button', { class: 'ghost small', onclick: () => { const c = structuredClone(el); c.id = uid(); c.x += 16; c.y += 16; page.elements.push(c); selEl = c.id; markDirty(); render(); } }, 'Duplicate'), ' ',
-      h('button', { class: 'ghost small danger', onclick: () => { page.elements = page.elements.filter(x => x !== el); selEl = null; markDirty(); render(); } }, 'Delete')));
-  return box;
-}
-function findMeta(addr) {
-  if (!addr) return null;
-  const i = addr.indexOf('.');
-  return liveComp(addr.slice(0, i))?.controls.find(k => k.name === addr.slice(i + 1));
-}
-
 // ---------- Stations ----------
 function renderStations(main) {
   const pad = h('div', { class: 'pad', style: { maxWidth: '1100px' } });
@@ -782,6 +577,5 @@ $('#checkBtn').onclick = async () => {
   toast(r.warnings.length ? r.warnings.join('\n') : 'No problems found.', false, r.warnings.length ? 9000 : 2500);
 };
 addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
-addEventListener('resize', () => { if (tab === 'panels') render(); });
 
 loadAll();
