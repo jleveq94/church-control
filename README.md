@@ -1,4 +1,16 @@
-# Church Control (v0.8, test build)
+# Church Control (v1.0)
+
+## Mac app (Apple silicon and Intel)
+
+Download **Church-Control-<version>-mac.dmg** from the [Releases page](https://github.com/jleveq94/church-control/releases), open it and drag **Church Control** to Applications. Nothing else to install: Node.js and the audio engine are inside the app.
+
+- The first time, macOS says it can't check the app for malicious software (it isn't notarized with an Apple Developer ID yet). Click **Done**, then open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+- The app lives in the menu bar (three faders icon) and opens the designer in your browser. The menu has Open Designer, Open Touch Panels, **Emulator Mode** (no devices needed), **Start at Login**, Show Data Folder, Show Log, Restart Server and Quit.
+- Your designs and settings are kept in `~/Library/Application Support/Church Control/` (`data` for the live system, `data-emulator` for Emulator Mode); the log is in `~/Library/Logs/Church Control/runtime.log`. Updating the app keeps them.
+- Allow the microphone when macOS asks: that's how the audio engine reads Dante Virtual Soundcard and other inputs.
+- Use the app *or* the LaunchAgent from `scripts/install-macos-service.sh` on the Mac mini, not both: they use the same ports.
+
+To build the app yourself on a Mac: `npm ci && mac/build-app.sh` (needs Xcode or the command-line tools); the .dmg and .zip land in `dist/`. Publishing a GitHub release builds them and attaches them to the release automatically (the **Mac app** workflow); you can also run that workflow by hand for an existing tag.
 
 ## Try it without a Mac mini: Emulate mode
 
@@ -103,6 +115,8 @@ web/panel/         touch panel page
 web/shared/        panel renderer + live connection (shared)
 data/              design.json, state.json, config.json, certs/ (created on first run)
 scripts/           make-certs.sh, install-macos-service.sh
+mac/               the Mac app: menu-bar launcher (Launcher.swift), Info.plist, icon, build-app.sh
+.github/workflows/mac-app.yml  builds the Mac app and attaches it to releases
 test/run-tests.js  end-to-end tests
 test/dsp_check.py  DSP math checks (offline renders)
 server/emulator.js   Emulate mode (simulated devices, held devices, input sources)

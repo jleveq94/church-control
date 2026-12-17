@@ -47,7 +47,8 @@ function loadConfig() {
   return merged;
 }
 const config = loadConfig();
-const rel = f => (path.isAbsolute(f) ? f : path.join(ROOT, f));
+// Relative paths in settings: "data/..." means the data folder (which the Mac app keeps in Application Support).
+const rel = f => (path.isAbsolute(f) ? f : /^data[\\/]/.test(f) ? path.join(DATA, f.slice(5)) : path.join(ROOT, f));
 if (EMULATE) {
   config.emulate = true;
   config.audio.emulate = true;

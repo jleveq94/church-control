@@ -1,0 +1,74 @@
+# Builds the macOS app (Apple silicon + Intel) and tests that it starts.
+# On a published release (or when run by hand with a tag), the .dmg and .zip are attached to that release.
+name: Mac app
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach the app to (e.g. v1.0.0)
+        required: true
+  pull_request:
+    paths: ['mac/**', 'server/**', 'engine/**', 'package.json', '.github/workflows/mac-app.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Build the app
+        run: |
+          if [ -f mac/build-app.sh ]; then B=mac/build-app.sh; else
+            # older tags have no mac/ folder: use this workflow's copy of the packaging
+            git fetch --depth 1 origin "$GITHUB_SHA" && git checkout "$GITHUB_SHA" -- mac && B=mac/build-app.sh; fi
+          bash "$B" "${TAG:-$(node -p "require('./package.json').version")}"
+      - name: Check both architectures
+        run: |
+          C="dist/Church Control.app/Contents"
+          for f in "$C/MacOS/Church Control" "$C/Helpers/node" "$C/Resources/app/engine/build/ccaudio"; do
+            lipo -info "$f"; lipo "$f" -verify_arch arm64 x86_64
+          done
+          arch -x86_64 "$C/Helpers/node" -p 'process.arch'
+          "$C/Helpers/node" -p 'process.arch'
+      - name: Start the app and check the server answers
+        run: |
+          open -n "dist/Church Control.app" --args --emulate
+          for i in $(seq 1 60); do curl -sf http://localhost:8088/api/info && break; sleep 1; done
+          curl -sf http://localhost:8088/api/info
+          curl -sf http://localhost:8088/designer/ | grep -qi '<html'
+          echo; tail -n 30 "$HOME/Library/Logs/Church Control/runtime.log"
+          pkill -TERM -f "Church Control.app/Contents/MacOS/Church Control"
+          sleep 3
+          ! pgrep -f "Church Control.app/Contents/Helpers/node"
+      - name: Start the Intel build under Rosetta
+        run: |
+          C="dist/Church Control.app/Contents"
+          cd "$C/Resources/app"
+          CC_DATA=$RUNNER_TEMP/x64data CC_AUDIO_BACKEND=null arch -x86_64 ../../Helpers/node server/index.js --emulate &
+          for i in $(seq 1 60); do curl -sf http://localhost:8088/api/info && break; sleep 1; done
+          curl -sf http://localhost:8088/api/info
+          kill %1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: church-control-mac
+          path: |
+            dist/*.dmg
+            dist/*.zip
+      - name: Attach to the release
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/*.dmg dist/*.zip --clobber --repo "$GITHUB_REPOSITORY"
