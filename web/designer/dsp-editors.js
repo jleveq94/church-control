@@ -367,6 +367,43 @@ const section = (title, color, ...kids) => h('div', { class: 'sec', style: { '--
 const row = (...k) => h('div', { class: 'krow' }, ...k);
 const C = { input: '#8aa4c8', filt: '#c9a227', gate: '#3fb950', eq: '#39c5cf', comp: '#f0883e', delay: '#a371f7', out: '#e6e8ec' };
 
+const mixerView = new Map(); // comp id -> 'console' | 'grid'
+
+// Shared drag behaviour for a crosspoint: click = on/off, drag = level (turns it on), double-click = 0 dB.
+function crossDrag(el, B, gn, on, axis) {
+  el.addEventListener('pointerdown', e => {
+    e.preventDefault(); el.setPointerCapture(e.pointerId);
+    const sp = B.spec(gn); let p = posOf(sp, Number(B.get(gn))), lastX = e.clientX, lastY = e.clientY, moved = false;
+    const mv = ev => {
+      if (Math.abs(ev.clientX - e.clientX) + Math.abs(ev.clientY - e.clientY) > 3) moved = true;
+      if (!moved) return;
+      const d = axis === 'x' ? (ev.clientX - lastX) / 160 : (lastY - ev.clientY) / 300;
+      p = clamp(p + d / (ev.shiftKey ? 4 : 1), 0, 1); lastX = ev.clientX; lastY = ev.clientY;
+      B.set(gn, valAt(sp, p)); if (!B.get(on)) B.set(on, true);
+    };
+    const up = () => { el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up); if (!moved) B.set(on, !B.get(on)); };
+    el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up);
+  });
+  el.addEventListener('dblclick', () => B.set(gn, 0));
+}
+function crossCell(B, gn, on) {
+  const cell = h('td', { class: 'mx-x', title: 'Click: on/off · drag up/down: level · double-click: 0 dB' });
+  const label = h('span');
+  B.redrawOn([on, gn], () => { const v = B.get(on); cell.classList.toggle('on', !!v); const g = Number(B.get(gn)); label.textContent = v ? (Math.abs(g) < 0.05 ? '0' : g.toFixed(0)) : ''; });
+  cell.append(label);
+  crossDrag(cell, B, gn, on, 'y');
+  return cell;
+}
+// A console-style send: label, level bar and value; lit when the send is on.
+function sendBar(B, gn, on, label) {
+  const sp = B.spec(gn);
+  const fill = h('div', { class: 'snd-fill' }), val = h('span', { class: 'snd-val' });
+  const el = h('div', { class: 'snd', title: 'Click: on/off · drag sideways: level · double-click: 0 dB' }, fill, h('span', { class: 'snd-name' }, label), val);
+  B.redrawOn([on, gn], () => { const v = !!B.get(on), g = Number(B.get(gn)); el.classList.toggle('on', v); fill.style.width = `${posOf(sp, g) * 100}%`; val.textContent = v ? (g <= sp.min ? '−∞' : (Math.abs(g) < 0.05 ? '0' : g.toFixed(0))) : 'off'; });
+  crossDrag(el, B, gn, on, 'x');
+  return el;
+}
+
 // ---------- editors per block kind ----------
 const EDITORS = {
   channel(B) {
@@ -430,31 +467,29 @@ const EDITORS = {
   },
   mixer(B, comp) {
     const ins = Number(comp.config?.channels) || 8, outs = Number(comp.config?.outputs) || 2;
+    const view = mixerView.get(comp.id) || (outs <= 8 && ins <= 32 ? 'console' : 'grid');
+    const holder = h('div');
+    const tabs = h('div', { class: 'view-tabs' }, ['console', 'grid'].map(v => h('button', { class: `sw tiny${v === view ? ' on' : ''}`, title: v === 'console' ? 'Channel strips with a send to each output, like a mixing desk' : 'Every input × output crosspoint in one grid', onclick: () => { mixerView.set(comp.id, v); const nb = EDITORS.mixer(B, comp); holder.closest('.ed-grid')?.replaceWith(nb); } }, v === 'console' ? 'Console' : 'Crosspoints')));
+    const outStrips = Array.from({ length: outs }, (_, o) => h('div', { class: 'strip master' }, h('div', { class: 'strip-name' }, `Out ${o + 1}`), fader(B, `output.${o + 1}.gain`, { height: 200, meterName: `output.${o + 1}.level`, muteName: `output.${o + 1}.mute` })));
+    if (view === 'console') {
+      const strips = [];
+      for (let i = 1; i <= ins; i++) {
+        const sends = h('div', { class: 'mx-sends' }, Array.from({ length: outs }, (_, o) => sendBar(B, `crosspoint.${i}.${o + 1}.gain`, `crosspoint.${i}.${o + 1}.on`, `→${o + 1}`)));
+        strips.push(h('div', { class: 'strip' }, h('div', { class: 'strip-name' }, `In ${i}`), sends, fader(B, `input.${i}.gain`, { height: 170, muteName: `input.${i}.mute` })));
+      }
+      holder.append(h('div', { class: 'console' }, h('div', { class: 'console-ins' }, strips), h('div', { class: 'console-outs' }, outStrips)));
+      return h('div', { class: 'ed-grid one' }, section('Mixer', C.eq, h('div', { class: 'sec-head-right' }, tabs),
+        h('div', { class: 'kn-label', style: { textAlign: 'left', margin: '-2px 0 8px' } }, 'Each input strip has a send to every output: click a send to turn it on, drag sideways to set its level, double-click for 0 dB.'), holder));
+    }
     const grid = h('table', { class: 'mx' });
     grid.append(h('tr', {}, h('th', {}), h('th', {}), Array.from({ length: outs }, (_, o) => h('th', {}, `Out ${o + 1}`))));
     for (let i = 1; i <= ins; i++) {
       const tr = h('tr', {}, h('th', {}, `In ${i}`), h('td', { class: 'mx-in' }, knob(B, `input.${i}.gain`, '', C.input), sw(B, `input.${i}.mute`, 'M', { color: '#f85149', cls: 'tiny' })));
-      for (let o = 1; o <= outs; o++) {
-        const cell = h('td', { class: 'mx-x', title: 'Click: on/off · drag up/down: level · double-click: 0 dB' });
-        const on = `crosspoint.${i}.${o}.on`, gn = `crosspoint.${i}.${o}.gain`;
-        const label = h('span');
-        const paint = () => { const v = B.get(on); cell.classList.toggle('on', !!v); const g = Number(B.get(gn)); label.textContent = v ? (Math.abs(g) < 0.05 ? '0' : g.toFixed(0)) : ''; };
-        B.redrawOn([on, gn], paint);
-        cell.append(label);
-        cell.addEventListener('pointerdown', e => {
-          e.preventDefault(); cell.setPointerCapture(e.pointerId);
-          const sp = B.spec(gn); let p = posOf(sp, Number(B.get(gn))), last = e.clientY, moved = false;
-          const mv = ev => { if (Math.abs(ev.clientY - e.clientY) > 3) moved = true; if (!moved) return; p = clamp(p + (last - ev.clientY) / 300, 0, 1); last = ev.clientY; B.set(gn, valAt(sp, p)); if (!B.get(on)) B.set(on, true); };
-          const up = () => { cell.removeEventListener('pointermove', mv); cell.removeEventListener('pointerup', up); if (!moved) B.set(on, !B.get(on)); };
-          cell.addEventListener('pointermove', mv); cell.addEventListener('pointerup', up);
-        });
-        cell.addEventListener('dblclick', () => B.set(gn, 0));
-        tr.append(cell);
-      }
+      for (let o = 1; o <= outs; o++) tr.append(crossCell(B, `crosspoint.${i}.${o}.gain`, `crosspoint.${i}.${o}.on`));
       grid.append(tr);
     }
-    const outStrips = h('div', { class: 'strips' }, Array.from({ length: outs }, (_, o) => h('div', { class: 'strip' }, h('div', { class: 'strip-name' }, `Out ${o + 1}`), fader(B, `output.${o + 1}.gain`, { height: 180, meterName: `output.${o + 1}.level`, muteName: `output.${o + 1}.mute` }))));
-    return h('div', { class: 'ed-grid mixer' }, section('Crosspoints', C.eq, h('div', { class: 'mx-wrap' }, grid)), section('Outputs', C.out, outStrips));
+    holder.append(h('div', { class: 'mx-wrap' }, grid));
+    return h('div', { class: 'ed-grid mixer' }, section('Crosspoints', C.eq, h('div', { class: 'sec-head-right' }, tabs), holder), section('Outputs', C.out, h('div', { class: 'strips' }, outStrips)));
   },
   router(B, comp) {
     const ins = Number(comp.config?.channels) || 4, outs = Number(comp.config?.outputs) || 1;
@@ -550,3 +585,6 @@ export function globalCacheEditor(comp, ctx, live) {
   root.append(h('div', { class: 'ed-grid gc' }, ...parts));
   return root;
 }
+
+// Building blocks shared with block-panels.js (snapshot, logic and device control panels).
+export { h, s as svgEl, Binder, knob, sw, choice, meter, led, fader, section, row, typeIn, fmt, unitLabel, posOf, valAt, clamp, C };

@@ -4,7 +4,7 @@
 // Audio pins (round) carry audio between audio blocks. Control pins (square) tie controls together:
 // a wire from a control's output (right side) to another control's input (left side) is a control wire.
 import { DSP_KINDS, dspPins, dspConfig } from '/shared/dsp-schema.js';
-import { dspEditor, globalCacheEditor } from './dsp-editors.js';
+import { blockPanel } from './block-panels.js';
 import { CAT, LOGIC_LABELS, catOf, controlsOf, prettyName, typeWord } from './catalog.js';
 import { openPicker, closePicker } from './picker.js';
 
@@ -832,8 +832,7 @@ function drawProps() {
 
 // ---------- floating control panels (double-click a block) ----------
 function openFloat(id) {
-  const dsp = nodesById.get(id)?.type.startsWith('dsp-') || nodesById.get(id)?.type === 'globalcache';
-  if (!floats.has(id)) floats.set(id, dsp ? { x: 24 + floats.size * 28, y: 64 + floats.size * 28 } : { x: 40 + floats.size * 28, y: 40 + floats.size * 28 });
+  if (!floats.has(id)) floats.set(id, { x: 24 + floats.size * 28, y: 64 + floats.size * 28 });
   drawFloats();
 }
 function drawFloats() {
@@ -843,14 +842,17 @@ function drawFloats() {
   for (const [id, pos] of floats) {
     if (!nodesById.has(id)) { floats.delete(id); continue; }
     const n = nodesById.get(id);
-    const rich = n.type.startsWith('dsp-') || n.type === 'globalcache';
-    const ed = rich && !pos.list && liveComp(id) ? (n.type === 'globalcache' ? globalCacheEditor(n.obj, { values: api.values, send: api.send }, liveComp(id)) : dspEditor(n.obj, { values: api.values, send: api.send })) : null;
-    const notDeployed = rich && !liveComp(id);
-    const body = h('div', { class: 'cc-float-body' }, notDeployed ? h('div', { class: 'pad muted' }, 'Save & Deploy to bring this block to life, then open it again.') : (ed || api.liveControls(id)));
-    const toggle = rich ? h('button', { class: 'ghost small', title: 'Switch between the console view and the full control list', onclick: () => { pos.list = !pos.list; drawFloats(); } }, pos.list ? (n.type === 'globalcache' ? 'Control screen' : 'Console view') : 'Control list') : null;
+    const live = liveComp(id);
+    let ed = null;
+    if (!pos.list) {
+      try { ed = blockPanel(n, { values: api.values, send: api.send, live, controls: live ? null : controlsOf(api.design, api.live, id) }); }
+      catch (e) { console.error(e); ed = null; }
+    }
+    const body = h('div', { class: 'cc-float-body' }, ed || (live ? api.liveControls(id) : h('div', { class: 'pad muted' }, 'This block has no controls yet. Add some in its properties, or Save & Deploy, then open it again.')));
+    const toggle = live ? h('button', { class: 'ghost small', title: 'Switch between the control panel and the full list of controls', onclick: () => { pos.list = !pos.list; drawFloats(); } }, pos.list ? 'Control panel' : 'Control list') : null;
     const head = h('div', { class: 'cc-float-head' }, h('strong', {}, id), h('span', { class: 'muted', style: { marginLeft: '6px', fontSize: '12px' } }, typeLabel(n) + (n.obj.label ? ` · ${n.obj.label}` : '')), h('span', { style: { flex: 1 } }),
       toggle, h('button', { class: 'ghost small', style: { marginLeft: '6px' }, onclick: () => { floats.delete(id); drawFloats(); } }, '✕'));
-    const box = h('div', { class: `cc-float${ed ? ' dark' : ''}`, style: { left: pos.x + 'px', top: pos.y + 'px' } }, head, body);
+    const box = h('div', { class: `cc-float${ed || !pos.list ? ' dark' : ''}`, style: { left: pos.x + 'px', top: pos.y + 'px' } }, head, body);
     box.addEventListener('pointerdown', () => { if (wrapEl.lastElementChild !== box) wrapEl.append(box); }, true); // bring to front
     head.addEventListener('pointerdown', e => {
       if (e.target.tagName === 'BUTTON') return;
