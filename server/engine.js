@@ -231,6 +231,7 @@ export class Engine extends EventEmitter {
         controls.push({
           name: m.name, label: m.label, type: m.type, mode: m.mode,
           min: m.min, max: m.max, units: m.units, choices: m.choices,
+          decimals: m.decimals, onText: m.onText, offText: m.offText, taper: m.taper,
           value: m.value, string: stringOf(m), position: positionOf(m),
         });
       }

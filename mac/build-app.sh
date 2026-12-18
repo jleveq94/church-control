@@ -64,6 +64,11 @@ NAME="Church-Control-$VERSION-mac"
 rm -f "$OUT/$NAME.zip" "$OUT/$NAME.dmg"
 ditto -c -k --keepParent "$APP" "$OUT/$NAME.zip"
 DMG=$WORK/dmg; mkdir -p "$DMG"; cp -R "$APP" "$DMG/"; ln -s /Applications "$DMG/Applications"
-hdiutil create -volname "Church Control" -srcfolder "$DMG" -ov -format UDZO "$OUT/$NAME.dmg" >/dev/null
+# hdiutil sometimes fails with "Resource busy" while macOS scans the new files: wait and try again.
+for try in 1 2 3 4 5; do
+  hdiutil create -volname "Church Control" -srcfolder "$DMG" -ov -format UDZO "$OUT/$NAME.dmg" >/dev/null && break
+  [ "$try" = 5 ] && { echo "hdiutil failed 5 times"; exit 1; }
+  echo "hdiutil failed (try $try), retrying…"; sleep $((try * 5))
+done
 rm -rf "$WORK"
 ls -lh "$OUT"/*.zip "$OUT"/*.dmg

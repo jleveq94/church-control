@@ -1,0 +1,301 @@
+// Control panels for every block on the schematic, opened by double-clicking it (like Q-SYS Designer).
+// Audio blocks and Global Caché units have their own console screens in dsp-editors.js; this file adds
+// the Snapshot Bank (Load / Save buttons, ramp time, match state), Logic blocks (a gate drawing with
+// its inputs and output lamp) and a laid-out panel for any other device, custom controls or the Core.
+// Before the design is deployed the panel still opens, with defaults, greyed out.
+import { dspEditor, globalCacheEditor, h, svgEl, Binder, knob, sw, choice, meter, led, fader, section, fmt, unitLabel, posOf, clamp, C } from './dsp-editors.js';
+import { prettyName, isMeterish, LOGIC_LABELS } from './catalog.js';
+
+// ctx: { values, send, live (running component or undefined), controls (design fallback list) }
+export function blockPanel(node, ctx) {
+  const { type, obj } = node;
+  const offline = !ctx.live;
+  let ed = null;
+  if (type.startsWith('dsp-')) ed = dspEditor(obj, ctx);
+  else if (type === 'globalcache' && ctx.live) ed = globalCacheEditor(obj, ctx, ctx.live);
+  else if (type === 'snapshot-bank') ed = snapshotPanel(obj, ctx);
+  else if (type === 'logic') ed = logicPanel(obj, ctx);
+  else ed = autoPanel(node, ctx);
+  if (!ed) return null;
+  if (!offline) return ed;
+  return h('div', { class: 'panel-offline' },
+    h('div', { class: 'offline-note' }, '● Not running yet. These are the controls this block will have: Save & Deploy to use them.'),
+    h('div', { class: 'offline-body' }, ed));
+}
+
+// Specs for the Binder, from the running component or the design's own list.
+function specsOf(ctx) {
+  const list = ctx.live?.controls || ctx.controls || [];
+  return new Map(list.map(k => [k.name, { ...k, def: k.value ?? k.def ?? (k.type === 'bool' ? false : k.type === 'float' || k.type === 'int' ? (k.min ?? 0) : ''), decimals: k.decimals ?? (k.type === 'int' ? 0 : 1) }]));
+}
+const nice = (sp, n) => (sp.label && sp.label !== n ? sp.label : prettyName(n).replace(/\bOk\b/, 'OK'));
+const fire = (ctx, comp, name) => ctx.send({ t: 'set', addr: `${comp.id}.${name}`, value: true });
+
+// ---------- Snapshot Bank ----------
+const SNAP_STATE = ['Empty', 'Saved', 'Loaded', 'Changed'];
+function snapshotPanel(comp, ctx) {
+  const cfg = comp.config || {};
+  const count = clamp(Number(cfg.count) || 8, 1, 24);
+  const root = h('div', { class: 'dsp-ed' });
+  const specs = specsOf(ctx);
+  if (!specs.has('ramp')) specs.set('ramp', { type: 'float', min: 0, max: 60, units: 's', def: Number(cfg.ramp) || 0, decimals: 1 });
+  if (!specs.has('last')) specs.set('last', { type: 'int', min: 0, max: count, def: 0, decimals: 0 });
+  for (let n = 1; n <= count; n++) if (!specs.has(`state.${n}`)) specs.set(`state.${n}`, { type: 'int', min: 0, max: 3, def: 0, decimals: 0 });
+  const B = new Binder({ ...ctx, comp, specs }, root);
+  const protect = cfg.mode === 'write-protect';
+
+  const rows = Math.min(count, 8);
+  const grid = h('div', { class: 'snap-grid', style: { gridTemplateRows: `repeat(${rows + 1}, auto)` } });
+  for (let col = 0; col < Math.ceil(count / rows); col++) {
+    grid.append(h('div', { class: 'snap-head', style: { gridColumn: col + 1 } }, h('span', {}, 'Load'), h('span', {}, 'Save')));
+  }
+  for (let n = 1; n <= count; n++) {
+    const load = h('button', { class: 'snap-btn load', title: 'Recall the values saved in this snapshot', onclick: () => fire(ctx, comp, `load.${n}`) }, `Load ${n}`);
+    const save = h('button', { class: 'snap-btn save', disabled: protect || null, title: protect ? 'This bank is write-protected' : 'Store the current values in this snapshot', onclick: () => fire(ctx, comp, `save.${n}`) }, `Save ${n}`);
+    const state = h('span', { class: 'snap-state' });
+    B.watch(`state.${n}`, v => {
+      v = Number(v) || 0;
+      load.dataset.state = v; state.textContent = SNAP_STATE[v];
+      load.title = ['Nothing saved here yet', 'Recall this snapshot', 'Loaded, and every control still matches it', 'Loaded, but controls have changed since'][v];
+    });
+    const col = Math.floor((n - 1) / rows) + 1;
+    grid.append(h('div', { class: 'snap-row', style: { gridColumn: col } }, load, save, state));
+  }
+
+  const last = h('div', { class: 'lcd' });
+  B.watch('last', v => { last.textContent = Number(v) ? `Snapshot ${v}` : '—'; });
+  const members = (cfg.members || []).filter(Boolean);
+  const holds = members.length
+    ? h('div', { class: 'snap-chips' }, members.slice(0, 12).map(m => h('span', { class: 'snap-chip' }, m)), members.length > 12 ? h('span', { class: 'snap-chip' }, `+${members.length - 12} more`) : null)
+    : h('div', { class: 'warn-line' }, 'No controls in this bank yet: add blocks or controls to it in its properties, or wire control pins into it.');
+  const modeNote = { 'write-protect': 'Write-protected: snapshots can be loaded but not saved.', scene: 'Scene mode: loading a snapshot first saves changes to the one that was loaded.' }[cfg.mode] || '';
+
+  const side = h('div', { class: 'kcol snap-side' },
+    knob(B, 'ramp', 'Ramp time', '#3fb950'),
+    h('div', { class: 'kn-label' }, 'Last loaded'), last,
+    h('div', { class: 'snap-key' }, h('span', { class: 'snap-dot s2' }), 'matches', h('span', { class: 'snap-dot s3' }), 'changed', h('span', { class: 'snap-dot s1' }), 'saved'));
+  root.append(h('div', { class: 'ed-grid one' }, section('Snapshots', '#3fb950',
+    h('div', { class: 'snap-wrap' }, grid, side),
+    modeNote ? h('div', { class: 'kn-label', style: { textAlign: 'left', marginTop: '8px' } }, modeNote) : null,
+    h('div', { class: 'kn-label', style: { textAlign: 'left', margin: '10px 0 4px' } }, 'Holds'), holds)));
+  return root;
+}
+
+// ---------- Logic ----------
+const LOGIC_DRAW = {
+  and: 'M0 0 H34 A30 30 0 0 1 34 60 H0 Z',
+  or: 'M0 0 Q20 30 0 60 Q44 60 70 30 Q44 0 0 0 Z',
+  not: 'M0 0 L56 30 L0 60 Z',
+};
+function gateSymbol(kind, inputs) {
+  const W = 150, H = 96, gx = 40, gy = 18;
+  const g = svgEl('svg', { width: W, height: H, class: 'logic-svg' });
+  const ys = Array.from({ length: inputs }, (_, i) => gy + (60 * (i + 1)) / (inputs + 1));
+  for (const y of ys) g.append(svgEl('line', { x1: 0, y1: y, x2: gx + (kind === 'or' ? 10 : 0), y2: y, class: 'logic-wire' }));
+  const outX = kind === 'not' ? gx + 66 : gx + 70;
+  g.append(svgEl('line', { x1: outX, y1: gy + 30, x2: W, y2: gy + 30, class: 'logic-wire' }));
+  if (LOGIC_DRAW[kind]) {
+    g.append(svgEl('path', { d: LOGIC_DRAW[kind], transform: `translate(${gx} ${gy})`, class: 'logic-body' }));
+    if (kind === 'not') g.append(svgEl('circle', { cx: gx + 61, cy: gy + 30, r: 5, class: 'logic-body' }));
+  } else {
+    g.append(svgEl('rect', { x: gx, y: gy - 4, width: 70, height: 68, rx: 6, class: 'logic-body' }));
+    const word = { flipflop: ['FLIP', 'FLOP'], delay: ['DELAY', '⏱'], startup: ['START', 'UP'] }[kind] || [kind.toUpperCase(), ''];
+    g.append(svgEl('text', { x: gx + 35, y: gy + 26, class: 'logic-word' }, word[0]), svgEl('text', { x: gx + 35, y: gy + 44, class: 'logic-word' }, word[1]));
+  }
+  return g;
+}
+function lamp(B, name, label) {
+  const d = h('div', { class: 'lamp' });
+  B.watch(name, v => d.classList.toggle('on', !!v));
+  return h('div', { class: 'kcol' }, d, h('div', { class: 'kn-label' }, label));
+}
+function logicPanel(comp, ctx) {
+  const cfg = comp.config || {};
+  const kind = cfg.kind || 'flipflop';
+  const n = Math.max(2, Number(cfg.inputs) || 2);
+  const root = h('div', { class: 'dsp-ed' });
+  const specs = specsOf(ctx);
+  const ensure = (name, spec) => { if (!specs.has(name)) specs.set(name, spec); };
+  ensure('out', { type: 'bool', def: kind === 'not', mode: 'r' });
+  const toggleIn = name => { ensure(name, { type: 'bool', def: false }); return sw(B, name, prettyName(name).replace(/^In /, 'In '), { color: '#d29922', cls: 'big' }); };
+  const B = new Binder({ ...ctx, comp, specs }, root);
+  const pulse = (name, label) => h('button', { class: 'gc-big small', onclick: () => fire(ctx, comp, name) }, label);
+  let ins = [], extra = [], symIns = 1;
+  if (kind === 'flipflop') { ins = [pulse('toggle', 'Toggle'), pulse('set', 'Set'), pulse('reset', 'Reset')]; symIns = 3; }
+  else if (kind === 'delay') {
+    ins = [toggleIn('in')];
+    ensure('on_delay', { type: 'float', min: 0, max: 600, units: 's', def: Number(cfg.onDelay) || 1, decimals: 1 });
+    ensure('off_delay', { type: 'float', min: 0, max: 600, units: 's', def: Number(cfg.offDelay) || 0, decimals: 1 });
+    extra = [knob(B, 'on_delay', 'On delay', '#d29922'), knob(B, 'off_delay', 'Off delay', '#d29922')];
+  } else if (kind === 'and' || kind === 'or') { ins = Array.from({ length: n }, (_, i) => toggleIn(`in.${i + 1}`)); symIns = n; }
+  else if (kind === 'not') ins = [toggleIn('in')];
+  else if (kind === 'startup') {
+    ensure('delay', { type: 'float', min: 0, max: 600, units: 's', def: Number(cfg.delay) || 5, decimals: 1 });
+    extra = [knob(B, 'delay', 'After boot', '#d29922')];
+    ins = [h('div', { class: 'kn-label' }, 'Fires once,', h('br'), 'after the Core starts')];
+  }
+  const outLamp = lamp(B, 'out', kind === 'startup' ? 'Fired' : 'Out');
+  const blurb = {
+    flipflop: 'Toggle flips the output; Set turns it on; Reset turns it off.',
+    delay: 'The output follows the input after the on or off delay.',
+    and: 'The output is on only while every input is on.',
+    or: 'The output is on while any input is on.',
+    not: 'The output is the opposite of the input.',
+    startup: 'Wire Out to anything that should happen when the system starts.',
+  }[kind];
+  root.append(h('div', { class: 'ed-grid one' }, section(LOGIC_LABELS?.[kind] || prettyName(kind), '#d29922',
+    h('div', { class: 'logic-row' }, h('div', { class: 'logic-ins' }, ins), gateSymbol(kind, symIns), outLamp),
+    extra.length ? h('div', { class: 'krow', style: { justifyContent: 'center' } }, extra) : null,
+    h('div', { class: 'kn-label', style: { textAlign: 'left', marginTop: '8px', whiteSpace: 'normal' } }, blurb))));
+  return root;
+}
+
+// ---------- Any other block: devices, block files, custom controls, TCP devices, the Core ----------
+// Numbered controls (outlet.1, outlet.1.reset, outlet.2 …) become one tile per number; the rest are
+// sorted into Status, Controls and Text, each drawn as the control it is (lamp, knob, button …).
+const STATUS_NAMES = /^(connected|online|ok|status|last_error|model|firmware|version|name)$/;
+function autoPanel(node, ctx) {
+  const comp = node.obj.id ? node.obj : { ...node.obj, id: node.id };
+  const specs = specsOf(ctx);
+  if (!specs.size) return null;
+  const root = h('div', { class: 'dsp-ed' });
+  const B = new Binder({ ...ctx, comp: { ...comp, id: node.id }, specs }, root);
+  const names = [...specs.keys()].filter(n => !/(^|\.)pulse$/.test(n));
+
+  // families
+  const fam = new Map(); // base -> Map(idx -> [{name, sub}])
+  const parse = n => { const m = n.match(/^([A-Za-z_][\w-]*?)\.(\d+)(?:\.(.+))?$/); return m ? { base: m[1], idx: Number(m[2]), sub: m[3] || '' } : null; };
+  for (const n of names) {
+    const p = parse(n); if (!p) continue;
+    if (!fam.has(p.base)) fam.set(p.base, new Map());
+    const m = fam.get(p.base); if (!m.has(p.idx)) m.set(p.idx, []);
+    m.get(p.idx).push({ name: n, sub: p.sub });
+  }
+  const inFamily = new Set();
+  const famSections = [];
+  // Families numbered the same way (gain.1–8 and mute.1–8) belong together: one strip per number.
+  const groups = new Map(); // "1,2,3…" -> [base]
+  for (const [base, m] of fam) {
+    if (m.size < 2) continue;
+    const sig = [...m.keys()].sort((x, y) => x - y).join(',');
+    if (!groups.has(sig)) groups.set(sig, []);
+    groups.get(sig).push(base);
+  }
+  for (const [sig, bases] of groups) {
+    const merged = bases.length > 1;
+    const audio = bases.some(x => /gain|level|volume|mute/.test(x));
+    const tiles = [];
+    for (const idx of sig.split(',').map(Number)) {
+      const parts = [];
+      let title = '';
+      for (const base of bases) {
+        const list = fam.get(base).get(idx);
+        list.forEach(x => inFamily.add(x.name));
+        const main = list.find(x => !x.sub);
+        if (!title && !merged && main) { const l = specs.get(main.name).label; if (l && l !== main.name) title = l; }
+        for (const x of list.sort((p, q) => (p.sub ? 1 : 0) - (q.sub ? 1 : 0))) {
+          const label = [merged ? prettyName(base) : '', x.sub ? prettyName(x.sub) : ''].filter(Boolean).join(' ').replace(/^(\w)/, c => c.toUpperCase());
+          parts.push(widget(B, ctx, comp, node.id, x.name, merged && specs.get(x.name).type === 'bool' && /mute/.test(base) ? 'Mute' : label, true));
+        }
+      }
+      if (!title) title = merged && audio ? `Ch ${idx}` : `${prettyName(bases[0])} ${idx}`;
+      tiles.push(h('div', { class: `tile${audio ? ' strip-tile' : ''}` }, h('div', { class: 'tile-name' }, title), parts));
+    }
+    const name = merged ? (audio ? 'Channels' : bases.map(prettyName).join(' · ')) : `${prettyName(bases[0])}s`.replace(/ss$/, 's');
+    famSections.push(section(name, colorFor(bases[0]), h('div', { class: 'tiles' }, tiles)));
+  }
+
+  const rest = names.filter(n => !inFamily.has(n));
+  const status = [], controls = [], text = [];
+  for (const n of rest) {
+    const sp = specs.get(n);
+    if (sp.mode === 'r' || STATUS_NAMES.test(n)) status.push(n);
+    else if (sp.type === 'string') text.push(n);
+    else controls.push(n);
+  }
+  const out = [];
+  if (status.length) out.push(section('Status', '#58a6ff', h('div', { class: 'status-grid' }, status.map(n => widget(B, ctx, comp, node.id, n, nice(specs.get(n), n))))));
+  if (controls.length) {
+    const kinds = { trigger: [], bool: [], level: [], enum: [] };
+    for (const n of controls) { const t = specs.get(n).type; (t === 'trigger' ? kinds.trigger : t === 'bool' ? kinds.bool : t === 'enum' ? kinds.enum : kinds.level).push(n); }
+    const lab = n => nice(specs.get(n), n);
+    out.push(section('Controls', '#39c5cf',
+      kinds.trigger.length ? h('div', { class: 'btn-grid' }, kinds.trigger.map(n => widget(B, ctx, comp, node.id, n, lab(n)))) : null,
+      kinds.bool.length ? h('div', { class: 'btn-grid' }, kinds.bool.map(n => widget(B, ctx, comp, node.id, n, lab(n)))) : null,
+      kinds.level.length ? h('div', { class: 'krow' }, kinds.level.map(n => widget(B, ctx, comp, node.id, n, lab(n)))) : null,
+      kinds.enum.length ? h('div', { class: 'enum-col' }, kinds.enum.map(n => widget(B, ctx, comp, node.id, n, lab(n)))) : null));
+  }
+  if (text.length) out.push(section('Send', '#a371f7', text.map(n => widget(B, ctx, comp, node.id, n, nice(specs.get(n), n)))));
+  out.push(...famSections);
+  root.append(h('div', { class: 'ed-grid auto' }, out));
+  return root;
+}
+
+function colorFor(base) {
+  if (/outlet|relay|power/.test(base)) return '#c9a227';
+  if (/input|in|source/.test(base)) return '#3fb950';
+  if (/output|out|zone/.test(base)) return '#db61a2';
+  if (/preset|scene|snapshot/.test(base)) return '#a371f7';
+  return '#39c5cf';
+}
+
+// One control, drawn by what it is.
+function widget(B, ctx, comp, id, name, label, compact = false) {
+  const sp = B.spec(name);
+  const ro = sp.mode === 'r';
+  if (sp.type === 'trigger') return h('button', { class: `gc-big small${compact ? ' tiny' : ''}`, disabled: ro || null, onclick: () => ctx.send({ t: 'set', addr: `${id}.${name}`, value: true }) }, label || 'Go');
+  if (sp.type === 'bool') {
+    if (ro) {
+      const lampEl = h('span', { class: 'led' }), word = h('span', { class: 'st-word' });
+      B.watch(name, v => { lampEl.classList.toggle('on', !!v); lampEl.classList.toggle('bad', !v && /ok|safe|connected|online|running/.test(name)); word.textContent = v ? (sp.onText || 'On') : (sp.offText || 'Off'); });
+      return h('div', { class: 'st-item' }, h('span', { class: 'st-label' }, label), h('span', { class: 'st-val' }, lampEl, word));
+    }
+    const b = h('button', { class: `tog${compact ? ' wide' : ''}${/mute/.test(name) ? ' mute' : ''}` }, h('span', { class: 'tog-name' }, compact && !label ? '' : label), h('span', { class: 'tog-state' }));
+    B.watch(name, v => { b.classList.toggle('on', !!v); b.lastChild.textContent = v ? (sp.onText || 'ON') : (sp.offText || 'OFF'); });
+    b.addEventListener('click', () => B.set(name, !B.get(name)));
+    return b;
+  }
+  if (sp.type === 'enum') {
+    const choices = sp.choices || [];
+    if (ro || choices.length > 6) {
+      if (ro) { const v = h('span', { class: 'lcd' }); B.watch(name, x => { v.textContent = String(x ?? ''); }); return h('div', { class: 'st-item' }, h('span', { class: 'st-label' }, label), v); }
+      return h('div', { class: 'enum-row' }, h('span', { class: 'kn-label' }, label), choice(B, name));
+    }
+    const btns = choices.map(c => { const b = h('button', { class: 'sw' }, c); b.addEventListener('click', () => B.set(name, c)); return b; });
+    B.watch(name, v => btns.forEach((b, i) => b.classList.toggle('on', choices[i] === v)));
+    return h('div', { class: 'enum-row' }, h('span', { class: 'kn-label' }, label), h('div', { class: 'radio' }, btns));
+  }
+  if (sp.type === 'float' || sp.type === 'int') {
+    const num = { ...sp, min: sp.min ?? 0, max: sp.max ?? 100 };
+    B.ctx.specs.set(name, num);
+    if (ro) {
+      if (isMeterish({ ...num, name })) return h('div', { class: 'st-item' }, h('span', { class: 'st-label' }, label), meter(B, name, { height: 70, width: 10 }));
+      const val = h('span', { class: 'lcd' });
+      const bar = num.units === '%' || (num.max - num.min <= 1000 && num.units) ? h('div', { class: 'gauge' }, h('div', { class: 'gauge-fill' })) : null;
+      B.watch(name, v => { val.textContent = `${fmt(num, Number(v))} ${unitLabel(num)}`.trim(); if (bar) bar.firstChild.style.width = `${clamp(posOf(num, Number(v)), 0, 1) * 100}%`; });
+      return h('div', { class: 'st-item' }, h('span', { class: 'st-label' }, label), h('span', { class: 'st-val' }, val, bar));
+    }
+    if (num.units === 'dB' && /gain|level|volume|vol/.test(name)) return fader(B, name, { height: 140, label });
+    const cfg = comp.config || {};
+    const top = /source|input/.test(name) && Number(cfg.inputs) ? Math.min(num.max, Number(cfg.inputs)) : /output/.test(name) && Number(cfg.outputs) ? Math.min(num.max, Number(cfg.outputs)) : num.max;
+    if (sp.type === 'int' && top - num.min <= 32 && (top - num.min <= 16 || /source|input|preset|select|scene/.test(name))) {
+      // a source / preset selector: one button per value, like a router
+      const vals = Array.from({ length: top - num.min + 1 }, (_, i) => num.min + i);
+      const btns = vals.map(v => { const b = h('button', { class: 'sel-btn', title: v === 0 && num.min === 0 ? 'None' : String(v) }, v === 0 && num.min === 0 ? '✕' : String(v)); b.addEventListener('click', () => B.set(name, v)); return b; });
+      B.watch(name, x => btns.forEach((b, i) => b.classList.toggle('on', vals[i] === Number(x))));
+      return h('div', { class: 'sel' }, h('div', { class: 'kn-label', style: { textAlign: 'left' } }, label), h('div', { class: 'sel-grid' }, btns));
+    }
+    return knob(B, name, label, '#39c5cf');
+  }
+  // string
+  if (ro) {
+    const v = h('span', { class: `lcd${name === 'last_error' ? ' err' : ''}` });
+    B.watch(name, x => { v.textContent = x == null || x === '' ? '—' : String(x); });
+    return h('div', { class: 'st-item' }, h('span', { class: 'st-label' }, label), v);
+  }
+  const inp = h('input', { class: 'gc-input', placeholder: label });
+  B.watch(name, v => { if (document.activeElement !== inp) inp.value = v ?? ''; });
+  const go = () => ctx.send({ t: 'set', addr: `${id}.${name}`, value: inp.value });
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  return h('div', { class: 'enum-row' }, h('span', { class: 'kn-label' }, label), inp, h('button', { class: 'sw on', style: { '--sw': '#a371f7' }, onclick: go }, 'SEND'));
+}
