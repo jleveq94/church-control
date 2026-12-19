@@ -13,6 +13,10 @@
 - Open any block's control panel (double-click it) and **drag a control onto the schematic** to drop a live readout there — a quick status view without opening the block. For example, open the Mac mini Core and drag its status reader onto the canvas.
 - Readouts are **live and operable**: a status or meter shows the current value; a fader, toggle or button you can actually use, right on the schematic. They track the blocks as you pan and zoom. Drag a readout's header to move it; **✕** or **Delete** removes it.
 
+### Build a snapshot by dragging onto it
+- Drag a control out of a block's control panel, or a **whole block** (by the title at the top of its control panel), and drop it **onto a snapshot bank** on the schematic to add it to that bank — no need to type names in its properties. The bank highlights as you hover.
+- A whole block means all of its controls; adding it tidies away any single controls of that block you'd added before. The built-in Global bank already holds everything, so it declines.
+
 ### Crestron TSW panels
 - A Crestron TSW panel (TSW-760, 770, 1060, 1070 and similar) can now show a station. On the **Stations** tab, click **Crestron…** next to a station.
 - **Send to panel**: type the panel's IP address, user and password. The Core uploads a small CH5 project to the panel over SSH and loads it. The password isn't saved.

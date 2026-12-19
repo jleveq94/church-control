@@ -80,7 +80,7 @@ function snapshotPanel(comp, ctx) {
     ? h('div', { class: 'kn-label', style: { textAlign: 'left' } }, 'Every read/write control in the design. Auto-saves the loaded snapshot a few seconds after anything changes, like Q-SYS.')
     : members.length
       ? h('div', { class: 'snap-chips' }, members.slice(0, 12).map(m => h('span', { class: 'snap-chip' }, m)), members.length > 12 ? h('span', { class: 'snap-chip' }, `+${members.length - 12} more`) : null)
-      : h('div', { class: 'warn-line' }, 'No controls in this bank yet: add blocks or controls to it in its properties, or wire control pins into it.');
+      : h('div', { class: 'warn-line' }, 'No controls in this bank yet: drag a control or a whole block onto this bank on the schematic, add them in its properties, or wire control pins into it.');
   const modeNote = global ? '' : ({ 'write-protect': 'Write-protected: snapshots can be loaded but not saved.', scene: 'Scene mode: loading a snapshot first saves changes to the one that was loaded.' }[cfg.mode] || '');
 
   const side = h('div', { class: 'kcol snap-side' },
@@ -92,7 +92,8 @@ function snapshotPanel(comp, ctx) {
     h('div', { class: 'snap-wrap' }, grid, side),
     prevNext,
     modeNote ? h('div', { class: 'kn-label', style: { textAlign: 'left', marginTop: '8px' } }, modeNote) : null,
-    h('div', { class: 'kn-label', style: { textAlign: 'left', margin: '10px 0 4px' } }, 'Holds'), holds)));
+    h('div', { class: 'kn-label', style: { textAlign: 'left', margin: '10px 0 4px' } }, 'Holds'), holds,
+    global ? null : h('div', { class: 'kn-label', style: { textAlign: 'left', marginTop: '6px', opacity: .7 } }, 'Tip: drag a control — or a whole block by its panel title — onto this bank on the schematic to add it.'))));
   return root;
 }
 
