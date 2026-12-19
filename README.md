@@ -12,6 +12,19 @@ Download **Church-Control-<version>-mac.dmg** from the [Releases page](https://g
 - Allow the microphone when macOS asks: that's how the audio engine reads Dante Virtual Soundcard and other inputs.
 - Use the app *or* the LaunchAgent from `scripts/install-macos-service.sh` on the Mac mini, not both: they use the same ports.
 
+### One Core, edit from any Mac
+
+The **Mac mini is the Core**: it runs the design and does all the processing (audio, devices, logic, panels), and keeps doing so with no window open. Install the same app on any other Mac on the network to edit the design from there:
+
+1. **On the Mac mini:** open Church Control and choose **This Mac Is the Core** (the first time it asks; a Mac that already has a design stays the Core). Optionally give it a name in the designer's **Settings → This Core** (e.g. *Sanctuary*); that page also lists its addresses. Turn on **Start at Login**.
+2. **On your laptop or another Mac:** open Church Control and choose **Connect to a Core…** (⌘K, also in the menu bar icon). It lists the Cores it finds on the network (Bonjour), or type an address (`church-mini.local` or `192.168.1.20`). Allow *Local Network* access when macOS asks.
+3. The designer opens with the Core's design, and its header shows **⇄ Sanctuary**. **Load from Core** brings in the design it's running; **Save to Core & Run** sends your changes back and runs them. Nothing runs on the laptop, and closing its window quits the app.
+
+- Several people can have the designer open at once. The header shows **👥 Booth iMac also editing**. If someone saved to the Core after you loaded it, Save to Core & Run says who saved and when, and asks before replacing their version. Unsaved changes are kept as a draft on each Mac.
+- Any browser works too: `http://<core-address>:8080/designer/`.
+- **This Mac Is the Core** switches a Mac back to running its own Core. **Emulator Mode** still runs a private test copy on the Mac you're using.
+- Anyone on the control network can open the designer, so keep the control network private (no guest Wi-Fi).
+
 To build the app yourself on a Mac: `npm ci && mac/build-app.sh` (needs Xcode or the command-line tools); the .dmg and .zip land in `dist/`. Publishing a GitHub release builds them and attaches them to the release automatically (the **Mac app** workflow); you can also run that workflow by hand for an existing tag.
 
 **Release notes:** the same workflow fills in an empty release description from `release-notes/<tag>.md` (for example `release-notes/v1.3.3.md`), or from `release-notes/next.md` when there's no file for that tag. A first line `# Title` becomes the release title. The notes are read from `main`, and a description you wrote yourself is never replaced.
@@ -90,7 +103,8 @@ Without Dante Virtual Soundcard the audio engine reports "device not found" and 
    npm run make-certs -- control.faithchurch.internal 192.168.51.20
    ```
    In Settings, set the certificate file, key file and root CA paths. Then restart. On each iPad, open `http://<ip>:8080/ca.crt`, install the profile, then turn on full trust under Settings → General → About → Certificate Trust Settings.
-3. To start automatically: `bash scripts/install-macos-service.sh`. Turn on automatic login for the Mac user so the app comes back after a power cut.
+3. To start automatically: turn on **Start at Login** in the app (or use `bash scripts/install-macos-service.sh` instead of the app). Turn on automatic login for the Mac user so it comes back after a power cut.
+4. Edit from your own Mac: install the app there and choose **Connect to a Core…** (see *One Core, edit from any Mac* above). Choosing a Control port address (step 1) still lets the app on the Mac mini itself open the designer.
 
 ## Not in this build yet (next)
 

@@ -37,7 +37,7 @@ if (!fs.existsSync(path.join(ROOT, 'engine', 'build', 'ccaudio'))) {
 }
 
 // ---- start runtime (audio on a simulated device: no hardware needed) ----
-const proc = spawn(process.execPath, ['server/index.js'], { cwd: ROOT, env: { ...process.env, CC_DATA: DATA, CC_HTTP_PORT: HTTP, CC_QRC_PORT: QRC, CC_AUDIO_PORT: AUDIO, CC_AUDIO_BACKEND: 'null', CC_AUDIO_CHANNELS: 8 }, stdio: ['ignore', 'pipe', 'pipe'] });
+const proc = spawn(process.execPath, ['server/index.js'], { cwd: ROOT, env: { ...process.env, CC_DATA: DATA, CC_HTTP_PORT: HTTP, CC_QRC_PORT: QRC, CC_AUDIO_PORT: AUDIO, CC_AUDIO_BACKEND: 'null', CC_AUDIO_CHANNELS: 8, CC_NO_DISCOVERY: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
 let serverLog = '';
 proc.stdout.on('data', d => { serverLog += d; });
 proc.stderr.on('data', d => { serverLog += d; });
@@ -174,6 +174,36 @@ const held = val('Fine.gain');
 ok(held > -20 && held < 12, `holding continuous Increase ramps the gain (−30 → ${held?.toFixed?.(1)} dB in 0.5 s)`);
 await new Promise(r => setTimeout(r, 300));
 ok(val('Fine.gain') === held, 'letting go stops the ramp');
+
+console.log('Editing the Core from other computers');
+{
+  const inf = await fetch(`${base}/api/info`).then(r => r.json());
+  ok(inf.name && inf.host && inf.port === HTTP && Array.isArray(inf.addresses), `the Core says who it is and how to reach it ("${inf.name}" at ${inf.host}:${inf.port})`);
+  const a = new WebSocket(`ws://127.0.0.1:${HTTP}/ws`), b = new WebSocket(`ws://127.0.0.1:${HTTP}/ws`);
+  const seen = { a: [], b: [] };
+  a.on('message', d => { const m = JSON.parse(d); if (m.t === 'designers') seen.a = m.list; });
+  b.on('message', d => { const m = JSON.parse(d); if (m.t === 'designers') seen.b = m.list; });
+  await Promise.all([new Promise(r => a.on('open', r)), new Promise(r => b.on('open', r))]);
+  a.send(JSON.stringify({ t: 'hello', role: 'designer', client: "Jo's MacBook Air", id: 'aaa' }));
+  b.send(JSON.stringify({ t: 'hello', role: 'designer', client: 'Booth iMac', id: 'bbb' }));
+  ok(await waitFor(() => seen.a.length === 2 && seen.a.some(d => d.name === 'Booth iMac') && seen.b.some(d => d.name === "Jo's MacBook Air")), 'each designer sees which other computers have the design open');
+  b.close();
+  ok(await waitFor(() => seen.a.length === 1 && seen.a[0].id === 'aaa'), 'closing a designer takes it off the list');
+  a.close();
+  const cur = await fetch(`${base}/api/design`).then(r => r.json());
+  const v0 = cur.version;
+  const save = (q, d, who) => fetch(`${base}/api/design${q}`, { method: 'PUT', headers: who ? { 'X-CC-Client': who } : {}, body: JSON.stringify(d) });
+  const r1 = await save(`?base=${v0}`, cur, "Jo's MacBook Air");
+  const j1 = await r1.json();
+  ok(r1.status === 200 && j1.version === v0 + 1, 'saving from the version the Core runs works');
+  const stale = await save(`?base=${v0}`, cur, 'Booth iMac');
+  const js = await stale.json();
+  ok(stale.status === 409 && js.conflict && js.version === v0 + 1 && js.deployedBy === "Jo's MacBook Air", `a save started from an older version is refused, naming who saved last ("${js.errors?.[0]}")`);
+  ok((await fetch(`${base}/api/design`).then(r => r.json())).version === v0 + 1, 'and the Core keeps running the newer design');
+  const forced = await save(`?base=${v0}&force=1`, cur, 'Booth iMac');
+  ok(forced.status === 200 && (await fetch(`${base}/api/design`).then(r => r.json())).deployedBy === 'Booth iMac', 'replacing it on purpose (force) works and records who saved');
+  ok((await save('', cur)).status === 200, 'a save without a base version (scripts, older designers) still works');
+}
 
 console.log('System mute');
 {

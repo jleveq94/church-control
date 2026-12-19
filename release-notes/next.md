@@ -1,6 +1,14 @@
-# Own app window, signal tracing, voice detector, Sequencer and When
+# Edit from any Mac, signal tracing, voice detector, Sequencer and When
 
 ## What's new
+
+### One Core, edit from any Mac
+- The Mac mini is the **Core**: it runs the design and does all the processing.
+- Install the app on any other Mac and choose **Connect to a Core…** (⌘K). It finds the Cores on your network, or you can type an address. The designer opens with the Core's design; **Load from Core** and **Save to Core & Run** work over the network. Nothing runs on that Mac.
+- The first time the app opens, it asks whether this Mac is the Core or should connect to one. A Mac that already has a design keeps being the Core.
+- Name your Core in **Settings → This Core** (that page also shows its addresses).
+- The header shows which Core you're editing and **who else has the designer open**. If someone saved after you loaded the design, saving tells you who and when, and asks before replacing their version.
+
 
 ### Signal tracing
 - Press **T** (or click **Trace** under the schematic) and select a wire, pin, flag or block. Its whole signal path lights up, upstream to the source and downstream to every destination. Everything else dims.

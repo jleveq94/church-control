@@ -1,10 +1,48 @@
-// Church Control.app: runs the Church Control server (bundled Node.js + server/ + web/ + audio engine)
-// and shows the designer and touch panels in the app's own windows (no browser needed).
-// Closing the windows keeps the server running in the menu bar, so tablets and touch panels keep working.
-// The server keeps its data in ~/Library/Application Support/Church Control/.
+// Church Control.app has two jobs:
+// - On the Mac mini that is the Core: runs the Church Control server (bundled Node.js + server/ + web/ +
+//   audio engine), which runs the design and does all the processing. Closing the windows keeps it
+//   running in the menu bar, so tablets, devices and audio keep working. Data: ~/Library/Application
+//   Support/Church Control/.
+// - On any other Mac: Connect to a Core (⌘K) finds the Cores on the network and opens their designer
+//   in this app's window. Nothing runs on this Mac; Load from Core / Save to Core & Run edit the Core's
+//   design over the network.
 import AppKit
+import Network
 import ServiceManagement
 import WebKit
+
+// MARK: - Finding Cores on the network
+
+/// Browses for Cores announcing themselves with Bonjour (_church-control._tcp, see server/discovery.js).
+final class CoreFinder {
+  struct Core: Equatable { let name: String; let url: String; let host: String }
+  private(set) var cores: [Core] = []
+  var onChange: (() -> Void)?
+  private var browser: NWBrowser?
+
+  func start() {
+    guard browser == nil else { return }
+    let b = NWBrowser(for: .bonjourWithTXTRecord(type: "_church-control._tcp", domain: nil), using: .tcp)
+    b.browseResultsChangedHandler = { [weak self] results, _ in
+      var list: [Core] = []
+      for r in results {
+        guard case let .service(name, _, _, _) = r.endpoint else { continue }
+        var host = "", port = "8080"
+        if case let .bonjour(txt) = r.metadata {
+          host = txt.dictionary["host"] ?? ""
+          port = txt.dictionary["port"] ?? "8080"
+        }
+        if host.isEmpty { continue }
+        list.append(Core(name: name, url: "http://\(host):\(port)", host: host))
+      }
+      list.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+      if list != self?.cores { self?.cores = list; self?.onChange?() }
+    }
+    b.start(queue: .main)
+    browser = b
+  }
+  func stop() { browser?.cancel(); browser = nil }
+}
 
 // MARK: - Web window
 
@@ -51,6 +89,11 @@ final class WebWindow: NSWindowController, NSWindowDelegate, WKUIDelegate, WKNav
     c.websiteDataStore = .default() // keeps the designer's drafts and settings between launches
     c.preferences.javaScriptCanOpenWindowsAutomatically = true
     c.mediaTypesRequiringUserActionForPlayback = []
+    // Tell the designer which computer it's on, so others editing the same Core see "Jo's MacBook Air".
+    let name = Host.current().localizedName ?? "a Mac"
+    if let data = try? JSONSerialization.data(withJSONObject: [name]), let json = String(data: data, encoding: .utf8) {
+      c.userContentController.addUserScript(WKUserScript(source: "window.ccClientName = \(json)[0];", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
     return c
   }
 
@@ -79,7 +122,7 @@ final class WebWindow: NSWindowController, NSWindowDelegate, WKUIDelegate, WKNav
                decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
     if action.shouldPerformDownload { decisionHandler(.download); return }
     if let url = action.request.url, let scheme = url.scheme?.lowercased() {
-      let local = url.host == "localhost" || url.host == "127.0.0.1"
+      let local = AppDelegate.shared.isOurs(url)
       if (scheme == "http" || scheme == "https") && !local {
         // other web sites open in the browser
         NSWorkspace.shared.open(url); decisionHandler(.cancel); return
@@ -111,7 +154,7 @@ final class WebWindow: NSWindowController, NSWindowDelegate, WKUIDelegate, WKNav
     if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
     if e.domain == "WebKitErrorDomain" && e.code == 102 { return } // frame load interrupted (a download)
     guard let url = target else { return }
-    showStarting("Waiting for the server…")
+    showStarting(AppDelegate.shared.waitingMessage)
     let w = DispatchWorkItem { [weak self] in self?.load(url) }
     retry = w
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: w)
@@ -126,8 +169,7 @@ final class WebWindow: NSWindowController, NSWindowDelegate, WKUIDelegate, WKNav
   func webView(_ wv: WKWebView, createWebViewWith config: WKWebViewConfiguration,
                for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
     guard let url = action.request.url else { return nil }
-    let local = url.host == "localhost" || url.host == "127.0.0.1"
-    if !local { NSWorkspace.shared.open(url); return nil }
+    if !AppDelegate.shared.isOurs(url) { NSWorkspace.shared.open(url); return nil }
     let w = AppDelegate.shared.newWindow(kind: "page-\(url.path)", title: "Church Control", config: config)
     w.target = url
     return w.webView // WebKit loads the request into it
@@ -240,6 +282,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   private var quitting = false
   private var restarts: [Date] = []
   private var emulate = UserDefaults.standard.bool(forKey: "emulate")
+  // "core": this Mac runs the design. "remote": this Mac edits a Core elsewhere on the network.
+  private var role: String? {
+    get { UserDefaults.standard.string(forKey: "role") }
+    set { UserDefaults.standard.set(newValue, forKey: "role") }
+  }
+  private var coreURL: String? {
+    get { UserDefaults.standard.string(forKey: "coreURL") }
+    set { UserDefaults.standard.set(newValue, forKey: "coreURL") }
+  }
+  private var coreName: String {
+    get { UserDefaults.standard.string(forKey: "coreName") ?? (URL(string: coreURL ?? "")?.host ?? "the Core") }
+    set { UserDefaults.standard.set(newValue, forKey: "coreName") }
+  }
+  /// Editing a Core on another computer: no server runs on this Mac.
+  private var isRemote: Bool { !emulate && role == "remote" && coreURL != nil }
+  private var runsServer: Bool { !isRemote }
+  private var gen = 0 // bumped whenever the target changes, so stale "is it up?" checks stop
+  private let finder = CoreFinder()
+  private var roleItems: [NSMenuItem] = []
   private var ready = false
   private var launchedHidden = false
   private var stateItem: NSMenuItem!
@@ -275,9 +336,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     openLog()
     buildMainMenu()
     buildStatusMenu()
+    if role == nil {
+      // Already used as a Core (it has a design), or started at login: keep being the Core.
+      let hasDesign = FileManager.default.fileExists(atPath: support.appendingPathComponent("data/design.json").path)
+      if hasDesign || launchedHidden || emulate { role = "core" } else { welcome() }
+    }
     refreshChecks()
-    if launchedHidden { NSApp.setActivationPolicy(.accessory) } else { showDesigner() }
-    start()
+    if launchedHidden && runsServer { NSApp.setActivationPolicy(.accessory) } else { showDesigner() }
+    if runsServer { start() } else { connect() }
+  }
+
+  /// First launch on a Mac that has never run a design: is this the Core, or a Mac to edit one from?
+  private func welcome() {
+    let a = NSAlert()
+    a.messageText = "Welcome to Church Control"
+    a.informativeText = "Is this the Mac mini that runs your system (the Core), or a Mac you want to edit the design from?\n\nThe Core does all the processing and keeps running in the menu bar. Any other Mac on the same network can open its design, change it and save it back to the Core."
+    a.addButton(withTitle: "This Mac Is the Core")
+    a.addButton(withTitle: "Connect to a Core…")
+    a.addButton(withTitle: "Try the Emulator")
+    NSApp.activate(ignoringOtherApps: true)
+    switch a.runModal() {
+    case .alertSecondButtonReturn:
+      role = "core" // until a Core is picked
+      if let c = pickCore() { role = "remote"; coreURL = c.url; coreName = c.name }
+    case .alertThirdButtonReturn:
+      role = "core"; emulate = true; UserDefaults.standard.set(true, forKey: "emulate")
+    default: role = "core"
+    }
   }
 
   // Clicking the Dock icon (or opening the app again) shows the designer.
@@ -287,10 +372,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
 
   // Closing the last window keeps the server running for the touch panels.
-  func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
+  // Editing a Core elsewhere: nothing runs here, so closing the last window quits.
+  func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { isRemote }
 
   func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
-    if quitting { return .terminateNow }
+    if quitting || !runsServer { return .terminateNow }
     // Logging out, restarting or shutting down: don't hold it up with a question.
     if NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil {
       quitting = true; return .terminateNow
@@ -323,7 +409,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     w.onClose = { [weak self] closed in
       guard let self = self else { return }
       self.windows.removeAll { $0 === closed }
-      if self.windows.isEmpty { self.wentToBackground() }
+      if self.windows.isEmpty && self.runsServer { self.wentToBackground() }
     }
     windows.append(w)
     NSApp.setActivationPolicy(.regular)
@@ -338,7 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     let w = newWindow(kind: kind, title: title)
     let url = URL(string: "\(base)\(path)")!
-    if ready { w.load(url) } else { w.showStarting(emulate ? "Starting the emulator…" : "Starting…"); pending.append((w, url)) }
+    if ready { w.load(url) } else { w.showStarting(waitingMessage); pending.append((w, url)) }
   }
   private var pending: [(WebWindow, URL)] = []
 
@@ -375,6 +461,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let appM = NSMenu()
     appM.addItem(item("About Church Control", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
     appM.addItem(.separator())
+    let core = item("This Mac Is the Core", #selector(becomeCore), target: self); roleItems.append(core); appM.addItem(core)
+    appM.addItem(item("Connect to a Core…", #selector(connectToCoreAction), "k", target: self))
     let em = item("Emulator Mode (no devices needed)", #selector(toggleEmulate), target: self); emulateItems.append(em); appM.addItem(em)
     let li = item("Start at Login", #selector(toggleLogin), target: self); loginItems.append(li); appM.addItem(li)
     appM.addItem(.separator())
@@ -392,6 +480,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     fileM.addItem(item("Designer", #selector(openDesignerAction), "1", target: self))
     fileM.addItem(item("Touch Panels", #selector(openPanels), "2", target: self))
     fileM.addItem(item("Open in Browser", #selector(openInBrowser), "b", [.command, .shift], target: self))
+    fileM.addItem(item("Connect to a Core…", #selector(connectToCoreAction), target: self))
     fileM.addItem(.separator())
     fileM.addItem(item("Show Data Folder", #selector(showData), target: self))
     fileM.addItem(item("Show Log", #selector(showLog), "l", [.command, .shift], target: self))
@@ -458,6 +547,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     m.addItem(item("Open Touch Panels", #selector(openPanels), target: self))
     m.addItem(item("Open in Browser", #selector(openInBrowser), target: self))
     m.addItem(.separator())
+    let core = item("This Mac Is the Core", #selector(becomeCore), target: self); roleItems.append(core); m.addItem(core)
+    m.addItem(item("Connect to a Core…", #selector(connectToCoreAction), target: self))
     let em = item("Emulator Mode (no devices needed)", #selector(toggleEmulate), target: self); emulateItems.append(em); m.addItem(em)
     let li = item("Start at Login", #selector(toggleLogin), target: self); loginItems.append(li); m.addItem(li)
     m.addItem(.separator())
@@ -470,7 +561,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
 
   private func refreshChecks() {
+    statusItem?.button?.toolTip = isRemote ? "Church Control · editing \(coreName)" : "Church Control"
     for i in emulateItems { i.state = emulate ? .on : .off }
+    for i in roleItems { i.state = runsServer && !emulate ? .on : .off }
     if #available(macOS 13.0, *) {
       let on = SMAppService.mainApp.status == .enabled
       for i in loginItems { i.state = on ? .on : .off }
@@ -480,6 +573,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     case #selector(reloadPage), #selector(zoomIn), #selector(zoomOut), #selector(zoomReset): return frontWeb != nil
+    case #selector(showData), #selector(restartServer), #selector(toggleLogin): return runsServer
     default: return true
     }
   }
@@ -511,7 +605,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
        let c = j["control"] as? [String: Any], let p = c["httpPort"] as? Int { return p }
     return emulate ? 8088 : 8080
   }
-  private var base: String { "http://localhost:\(port)" }
+  private var base: String { isRemote ? coreURL! : "http://localhost:\(port)" }
+
+  /// Pages from the server these windows show (this Mac's, or the Core being edited) stay in the app.
+  func isOurs(_ url: URL) -> Bool {
+    if url.host == "localhost" || url.host == "127.0.0.1" { return true }
+    guard let b = URL(string: base) else { return false }
+    return url.host?.lowercased() == b.host?.lowercased() && (url.port ?? 80) == (b.port ?? 80)
+  }
+
+  var waitingMessage: String {
+    if emulate { return "Starting the emulator…" }
+    if isRemote {
+      return "Connecting to \(coreName)…<br><br><small style=\"opacity:.7\">Check that this Mac is on the same network as the Core and that Church Control is running there.<br>Connect to a Core… (⌘K) picks another.</small>"
+    }
+    return "Starting…"
+  }
 
   private func start() {
     try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
@@ -564,23 +673,146 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
   }
 
-  private func waitUntilReady(tries: Int) {
-    guard tries > 0, proc != nil else { return }
-    var req = URLRequest(url: URL(string: "\(base)/api/info")!); req.timeoutInterval = 1
-    URLSession.shared.dataTask(with: req) { [weak self] _, resp, _ in
+  private func waitUntilReady(tries: Int, gen g: Int? = nil) {
+    let g = g ?? gen
+    guard g == gen, tries > 0, isRemote || proc != nil else { return }
+    var req = URLRequest(url: URL(string: "\(base)/api/info")!); req.timeoutInterval = isRemote ? 3 : 1
+    URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
       guard let self = self else { return }
       if (resp as? HTTPURLResponse)?.statusCode == 200 {
         DispatchQueue.main.async {
+          guard g == self.gen else { return }
           self.ready = true
-          self.setState((self.emulate ? "Emulator running · " : "Running · ") + "port \(self.port)")
-          self.log("server ready on port \(self.port)")
+          if self.isRemote {
+            if let d = data, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+               let n = j["name"] as? String, !n.isEmpty { self.coreName = n }
+            self.setState("Editing \(self.coreName)")
+            self.log("connected to Core \(self.coreName) at \(self.base)")
+            self.refreshChecks()
+          } else {
+            self.setState((self.emulate ? "Emulator running · " : "Running · ") + "port \(self.port)")
+            self.log("server ready on port \(self.port)")
+          }
           let p = self.pending; self.pending = []
           for (w, url) in p where self.windows.contains(where: { $0 === w }) { w.load(url) }
         }
       } else {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.waitUntilReady(tries: tries - 1) }
+        DispatchQueue.main.async {
+          guard g == self.gen else { return }
+          if self.isRemote { self.setState("Can't reach \(self.coreName) · retrying") }
+          // A Core elsewhere may be off or restarting: keep trying while the app is pointed at it.
+          DispatchQueue.main.asyncAfter(deadline: .now() + (self.isRemote ? 2 : 0.5)) {
+            self.waitUntilReady(tries: self.isRemote ? tries : tries - 1, gen: g)
+          }
+        }
       }
     }.resume()
+  }
+
+  // MARK: connecting to a Core elsewhere
+
+  private func connect() {
+    finder.start()
+    setState("Connecting to \(coreName)…")
+    waitUntilReady(tries: 1)
+  }
+
+  /// Change what the windows show (this Mac's Core, the emulator, or a Core on the network): stop the
+  /// local server if it's no longer needed, start it if it is, and point every window at the new place.
+  private func switchTarget(_ change: () -> Void) {
+    let paths = windows.map { w -> String in
+      if let u = w.webView.url, u.scheme == "http" || u.scheme == "https", isOurs(u) { return u.path }
+      return w.kind == "panels" ? "/" : "/designer/"
+    }
+    quitting = true; stop(wait: true); quitting = false
+    change()
+    gen += 1; ready = false; restarts = []; pending = []
+    refreshChecks()
+    for (w, path) in zip(windows, paths) { w.showStarting(waitingMessage); pending.append((w, URL(string: "\(base)\(path)")!)) }
+    if windows.isEmpty { showDesigner() }
+    if runsServer { finder.stop(); start() } else { connect() }
+  }
+
+  @objc private func becomeCore() {
+    guard isRemote || emulate else { return }
+    switchTarget { self.role = "core"; self.emulate = false; UserDefaults.standard.set(false, forKey: "emulate") }
+  }
+
+  @objc private func connectToCoreAction() {
+    guard let c = pickCore() else { return }
+    if runsServer && !emulate && proc != nil {
+      let a = NSAlert()
+      a.messageText = "Stop running the Core on this Mac?"
+      a.informativeText = "This Mac stops being a Core: its touch panels, devices and audio stop. Its design stays saved here, and This Mac Is the Core starts it again.\n\nThis Mac will then edit \(c.name) over the network."
+      a.addButton(withTitle: "Connect to \(c.name)"); a.addButton(withTitle: "Cancel")
+      if a.runModal() != .alertFirstButtonReturn { return }
+    }
+    switchTarget {
+      self.role = "remote"; self.coreURL = c.url; self.coreName = c.name
+      self.emulate = false; UserDefaults.standard.set(false, forKey: "emulate")
+    }
+  }
+
+  /// The picker: Cores found on the network, or an address typed in. Checks that the Core answers.
+  private func pickCore() -> CoreFinder.Core? {
+    finder.start()
+    let popup = NSPopUpButton(frame: NSRect(x: 0, y: 34, width: 360, height: 26), pullsDown: false)
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+    field.placeholderString = "Or type its address: church-mini.local or 192.168.1.20"
+    let fill = { [unowned self] in
+      popup.removeAllItems()
+      if self.finder.cores.isEmpty { popup.addItem(withTitle: "Looking for Cores on this network…"); popup.isEnabled = false; return }
+      popup.isEnabled = true
+      for c in self.finder.cores { popup.addItem(withTitle: "\(c.name)  —  \(c.host)"); popup.lastItem?.representedObject = c.url }
+      if let cur = self.coreURL, let i = self.finder.cores.firstIndex(where: { $0.url == cur }) { popup.selectItem(at: i) }
+    }
+    fill()
+    finder.onChange = fill // the list fills in while the window is open
+    defer { finder.onChange = nil }
+    let box = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 60))
+    box.addSubview(popup); box.addSubview(field)
+    while true {
+      let a = NSAlert()
+      a.messageText = "Connect to a Core"
+      a.informativeText = "Choose the Mac mini that runs your system. This Mac opens its design: Load from Core and Save to Core & Run work over the network, and the Core keeps doing all the processing."
+      a.accessoryView = box
+      a.addButton(withTitle: "Connect"); a.addButton(withTitle: "Cancel")
+      NSApp.activate(ignoringOtherApps: true)
+      guard a.runModal() == .alertFirstButtonReturn else { return nil }
+      var url: String, name: String
+      let typed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !typed.isEmpty {
+        url = typed.contains("://") ? typed : "http://\(typed)"
+        if let u = URL(string: url), u.port == nil, let host = u.host { url = "\(u.scheme ?? "http")://\(host):8080" }
+        name = URL(string: url)?.host ?? typed
+      } else if let u = popup.selectedItem?.representedObject as? String, let c = finder.cores.first(where: { $0.url == u }) {
+        url = c.url; name = c.name
+      } else { continue }
+      while url.hasSuffix("/") { url.removeLast() }
+      if let found = probe(url) { return CoreFinder.Core(name: found.isEmpty ? name : found, url: url, host: URL(string: url)?.host ?? "") }
+      let e = NSAlert()
+      e.messageText = "No Church Control Core answers at \(url)"
+      e.informativeText = "Check the address, that this Mac is on the same network as the Core, and that Church Control is running there. On the Core, the designer's Settings → This Core lists its addresses."
+      e.addButton(withTitle: "Try Again"); e.addButton(withTitle: "Cancel")
+      if e.runModal() != .alertFirstButtonReturn { return nil }
+    }
+  }
+
+  /// Asks url/api/info: the Core's name ("" if it has none), or nil if no Core answered.
+  private func probe(_ url: String) -> String? {
+    guard let u = URL(string: "\(url)/api/info") else { return nil }
+    var req = URLRequest(url: u); req.timeoutInterval = 4
+    var result: String?
+    let done = DispatchSemaphore(value: 0)
+    URLSession.shared.dataTask(with: req) { data, resp, _ in
+      if (resp as? HTTPURLResponse)?.statusCode == 200, let d = data,
+         let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], j["version"] != nil {
+        result = (j["name"] as? String) ?? ""
+      }
+      done.signal()
+    }.resume()
+    _ = done.wait(timeout: .now() + 5)
+    return result
   }
 
   // MARK: actions
@@ -592,7 +824,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   @objc private func openDesignerAction() { showDesigner() }
   @objc private func openPanels() { openPage(kind: "panels", title: "Church Control · Touch Panels", path: "/") }
   @objc private func openInBrowser() {
-    let path = frontWeb?.webView.url.flatMap { $0.host == "localhost" ? $0.path : nil } ?? "/designer/"
+    let path = frontWeb?.webView.url.flatMap { ($0.scheme == "http" || $0.scheme == "https") && isOurs($0) ? $0.path : nil } ?? "/designer/"
     NSWorkspace.shared.open(URL(string: "\(base)\(path)")!)
   }
   @objc private func openHelp() { NSWorkspace.shared.open(URL(string: "https://github.com/jleveq94/church-control#readme")!) }
@@ -602,22 +834,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   @objc private func zoomOut() { if let w = frontWeb?.webView { w.pageZoom = max(0.5, w.pageZoom - 0.1) } }
   @objc private func zoomReset() { frontWeb?.webView.pageZoom = 1 }
 
+  // The emulator runs on this Mac on its own port; turning it off goes back to this Mac's Core, or to
+  // the Core on the network this Mac was editing.
   @objc private func toggleEmulate() {
-    quitting = true; stop(wait: true); quitting = false
-    emulate.toggle()
-    UserDefaults.standard.set(emulate, forKey: "emulate")
-    refreshChecks()
-    restarts = []
-    // the emulator runs on its own port: point the open windows at it
-    for w in windows {
-      let path = w.webView.url.flatMap { $0.host == "localhost" ? $0.path : nil } ?? "/designer/"
-      w.showStarting(emulate ? "Starting the emulator…" : "Starting…")
-      pending.append((w, URL(string: "\(base)\(path)")!))
-    }
-    start()
+    switchTarget { self.emulate.toggle(); UserDefaults.standard.set(self.emulate, forKey: "emulate") }
   }
 
   @objc private func restartServer() {
+    guard runsServer else { return }
     quitting = true; stop(wait: true); quitting = false
     restarts = []; start()
   }

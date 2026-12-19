@@ -13,12 +13,14 @@ import { makeLogger } from './util.js';
 import { AudioHost } from './audio-host.js';
 import { BlockRegistry } from './blocks/registry.js';
 import { Emulator, DEFAULT_SOURCES, SOURCE_NAMES } from './emulator.js';
+import { advertise, localHostName, ipv4Addresses } from './discovery.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Emulate mode (npm run emulate): no Mac mini, Dante or devices needed. Uses its own data folder.
 const EMULATE = process.argv.includes('--emulate') || process.env.CC_EMULATE === '1';
 const DATA = path.resolve(process.env.CC_DATA || path.join(ROOT, EMULATE ? 'data-emulator' : 'data'));
 const WEB = path.join(ROOT, 'web');
+const APP_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const log = makeLogger('server');
 fs.mkdirSync(DATA, { recursive: true });
 
@@ -141,7 +143,12 @@ async function afterImport(r) {
 
 async function api(req, res, p, url) {
   const m = req.method;
-  if (p === '/api/info') return sendJson(res, 200, { emulate: EMULATE, version: JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version, data: DATA });
+  if (p === '/api/info') return sendJson(res, 200, {
+    emulate: EMULATE, version: APP_VERSION, data: DATA,
+    // Which Core this is, and how other computers reach it (for "Connect to a Core" and the designer header)
+    name: coreName(), host: localHostName(), port: config.control.httpPort, addresses: ipv4Addresses().map(a => a.address),
+    designVersion: runtime.design.version ?? null, designers: designerList(),
+  });
   if (p === '/api/emulator' && EMULATE) {
     if (m === 'PUT') {
       const body = await readBody(req);
@@ -156,7 +163,17 @@ async function api(req, res, p, url) {
   if (p === '/api/docs/blocks') { res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' }); return res.end(fs.readFileSync(path.join(ROOT, 'BLOCKS.md'))); }
   if (p === '/api/design' && m === 'GET') return sendJson(res, 200, runtime.design);
   if (p === '/api/design' && m === 'PUT') {
+    // Several computers can edit the same Core. A save says which version it started from (?base=N);
+    // if someone else saved since, it's refused with 409 unless the editor chose to replace it (&force=1).
+    const base = url.searchParams.get('base'), force = url.searchParams.get('force') === '1';
+    const cur = runtime.design.version ?? null;
+    if (base != null && base !== '' && !force && cur != null && String(cur) !== base) {
+      return sendJson(res, 409, { ok: false, conflict: true, version: cur, deployedAt: runtime.design.deployedAt || null, deployedBy: runtime.design.deployedBy || null,
+        errors: [`The Core's design changed since you loaded it: it now runs version ${cur}${runtime.design.deployedBy ? `, saved from ${runtime.design.deployedBy}` : ''}.`] });
+    }
     const body = await readBody(req);
+    const who = String(req.headers['x-cc-client'] || '').slice(0, 80);
+    if (body && typeof body === 'object') { if (who) body.deployedBy = who; else delete body.deployedBy; }
     const r = await runtime.deploy(body);
     if (r.ok) broadcastAll({ t: 'reload', rev: runtime.rev });
     return sendJson(res, r.ok ? 200 : 400, r);
@@ -215,11 +232,20 @@ async function api(req, res, p, url) {
   sendJson(res, 404, { error: 'Unknown API' });
 }
 
+function coreName() { return config.core?.name || localHostName().replace(/\.local$/, '').replace(/-/g, ' '); }
+
 const bind = config.control.bindAddress || '0.0.0.0';
 const servers = [];
 const httpServer = http.createServer(handle);
 servers.push(httpServer);
 httpServer.listen(config.control.httpPort, bind, () => log(`Designer: http://${bind === '0.0.0.0' ? 'localhost' : bind}:${config.control.httpPort}/designer/`));
+// Bound to one network port (NIC 1): also answer on this Mac itself, so the app on the Core still opens.
+if (!['0.0.0.0', '::', '127.0.0.1', 'localhost'].includes(bind)) {
+  const loop = http.createServer(handle);
+  loop.on('error', e => log(`localhost listener: ${e.message}`));
+  loop.listen(config.control.httpPort, '127.0.0.1');
+  servers.push(loop);
+}
 if (config.control.certFile && config.control.keyFile) {
   try {
     const httpsServer = https.createServer({ cert: fs.readFileSync(rel(config.control.certFile)), key: fs.readFileSync(rel(config.control.keyFile)) }, handle);
@@ -231,6 +257,11 @@ if (config.control.certFile && config.control.keyFile) {
 // ---------- WebSocket (designer + panels) ----------
 const clients = new Set();
 const stationClients = new Map(); // stationId -> count
+// Designers open on this Core (this Mac or others on the network), so each can see who else is editing.
+function designerList() {
+  return [...clients].filter(c => c.designer && c.readyState === 1).map(c => ({ id: c.designer.id, name: c.designer.name, ip: c.ip, since: c.designer.since, local: /^(::1|127\.|::ffff:127\.)/.test(c.ip || '') }));
+}
+function announceDesigners() { broadcastAll({ t: 'designers', list: designerList() }); }
 
 function payload(addr) {
   const meta = engine.getMeta(addr);
@@ -260,6 +291,7 @@ function attachWs(server) {
       let m; try { m = JSON.parse(raw); } catch { return; }
       if (m.t === 'hello') {
         if (m.station && ws.station !== m.station) { setStationCount(ws.station, -1); ws.station = m.station; setStationCount(m.station, +1); }
+        if (m.role === 'designer') { ws.designer = { id: String(m.id || Math.random().toString(36).slice(2)).slice(0, 40), name: String(m.client || 'A web browser').slice(0, 80), since: Date.now() }; setTimeout(announceDesigners, 0); }
         ws.send(JSON.stringify({ t: 'hello', rev: runtime.rev, design: runtime.design.name }));
       } else if (m.t === 'sub') {
         if (m.all) ws.all = true;
@@ -284,7 +316,7 @@ function attachWs(server) {
         engine.update(`${ws.station}.touch`, !!m.active, { internal: true });
       }
     });
-    ws.on('close', () => { clients.delete(ws); runtime.panelClients = clients.size; setStationCount(ws.station, -1); });
+    ws.on('close', () => { clients.delete(ws); runtime.panelClients = clients.size; setStationCount(ws.station, -1); if (ws.designer) announceDesigners(); });
   });
   return wss;
 }
@@ -314,7 +346,11 @@ await runtime.deploy();
 log(`Data folder: ${DATA}`);
 log(`Network ports seen: ${interfaces().map(i => `${i.name} ${i.address}`).join(', ') || 'none'}`);
 
-const shutdown = () => { log('Shutting down'); emulator?.stopAll(); audio.stop(); runtime.shutdown(); process.exit(0); };
+// Let the Church Control app on other Macs find this Core (File → Connect to a Core). Not the emulator:
+// that's a private test copy on one computer.
+const discovery = EMULATE || process.env.CC_NO_DISCOVERY === '1' ? null : advertise({ name: coreName(), port: config.control.httpPort, version: APP_VERSION, log });
+
+const shutdown = () => { log('Shutting down'); discovery?.stop(); emulator?.stopAll(); audio.stop(); runtime.shutdown(); process.exit(0); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 // Started by the Mac app: if the app goes away without stopping us (crash, force quit), stop too.
