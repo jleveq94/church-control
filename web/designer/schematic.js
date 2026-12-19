@@ -8,6 +8,7 @@ import { blockPanel } from './block-panels.js';
 import { renderProperties, dialog } from './properties.js';
 import { CAT, LOGIC_LABELS, catOf, controlsOf, prettyName, typeWord } from './catalog.js';
 import { openPicker, closePicker } from './picker.js';
+import { flagKey, parseFlagKey, flagReport, setFlag, sequenceNames, freeSourceName, allFlags, norm } from '/shared/flags.js';
 
 let api = null;
 const view = loadView();
@@ -18,6 +19,13 @@ const undo = [], redo = [];
 const floats = new Map();     // open control panels: id -> {x,y}
 let wrapEl = null, svgEl = null, vpEl = null, propsEl = null, libSearch = '';
 let nodesById = new Map(), wireEls = [];
+let everyNode = new Map();    // every block on every page (nodesById holds only the current page)
+let flagRep = new Map();      // `${id}|${flagKey}` -> { flag, partners, error }
+let selPins = [];             // selected pins, for naming flags: [{ id, kind, side, key }]
+let selFlag = null;           // { id, fkey } of the selected flag
+let page = null;              // current schematic page id
+let pagesEl = null;           // the page tab bar
+let lastFlagClick = null;
 let spaceDown = false;
 
 const SNAP = 8, W = 210, HEADER = 38, ROW = 18, FOOT = 18;
@@ -64,6 +72,235 @@ function typeLabel(n) {
   return api.drivers.find(d => d.type === n.type)?.label || n.type;
 }
 function liveComp(id) { return api.live.find(c => c.id === id); }
+
+// ---------- schematic pages ----------
+// design.schematicPages = [{ id, name }]; each block's ui.page says which page it is on (the first
+// page when unset). Blocks on different pages connect with flags, never wires, as in Q-SYS.
+function pages() {
+  const d = api.design;
+  if (!Array.isArray(d.schematicPages) || !d.schematicPages.length) d.schematicPages = [{ id: 'p1', name: 'Page 1' }];
+  return d.schematicPages;
+}
+function pageOf(obj) { const ps = pages(), id = obj?.ui?.page; return ps.some(p => p.id === id) ? id : ps[0].id; }
+function curPage() {
+  const ps = pages();
+  if (!ps.some(p => p.id === page)) { const saved = localStorage.getItem(`cc-schematic-page:${location.host}`); page = ps.some(p => p.id === saved) ? saved : ps[0].id; }
+  return page;
+}
+function pageName(id) { return pages().find(p => p.id === id)?.name || 'Page'; }
+const PAGE_VIEWS = 'cc-schematic-views';
+function pageViews() { try { return JSON.parse(localStorage.getItem(PAGE_VIEWS)) || {}; } catch { return {}; } }
+function showPage(id, { focus } = {}) {
+  if (id === curPage() && !focus) return;
+  const views = pageViews(); views[curPage()] = { x: view.x, y: view.y, z: view.z };
+  page = id; localStorage.setItem(`cc-schematic-page:${location.host}`, id);
+  sel.clear(); selWire = null; selPins = []; selFlag = null;
+  const v = views[id];
+  if (v) Object.assign(view, v);
+  try { localStorage.setItem(PAGE_VIEWS, JSON.stringify(views)); } catch {}
+  draw(); drawProps(); paintPages();
+  if (focus) { sel = new Set([focus]); centerOn(focus); draw(); drawProps(); }
+  else if (!v) requestAnimationFrame(fit);
+}
+function centerOn(id) {
+  const n = nodesById.get(id); if (!n || !svgEl) return;
+  const r = svgEl.getBoundingClientRect();
+  view.z = Math.max(view.z, 0.9); // close enough to read the pins and flags
+  view.x = r.width / 2 - (n.obj.ui.x + W / 2) * view.z; view.y = r.height / 2 - (n.obj.ui.y + n.h / 2) * view.z;
+  applyView();
+}
+function addPage() {
+  pushUndo();
+  const ps = pages();
+  let i = ps.length + 1; while (ps.some(p => p.name === `Page ${i}`)) i++;
+  let id = 1; while (ps.some(p => p.id === `p${id}`)) id++;
+  ps.push({ id: `p${id}`, name: `Page ${i}` });
+  api.markDirty(); showPage(`p${id}`);
+  setTimeout(() => renamePage(`p${id}`), 0);
+}
+function renamePage(id) {
+  const tab = pagesEl?.querySelector(`[data-page-tab="${CSS.escape(id)}"]`);
+  const pg = pages().find(p => p.id === id); if (!tab || !pg) return;
+  const inp = api.h('input', { class: 'page-tab-edit', value: pg.name });
+  const label = tab.querySelector('.page-tab-name'); label.replaceWith(inp);
+  inp.focus(); inp.select();
+  let done = false;
+  const finish = ok => {
+    if (done) return; done = true;
+    const v = inp.value.trim();
+    if (ok && v && v !== pg.name) { pushUndo(); pg.name = v; api.markDirty(); }
+    paintPages();
+  };
+  inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); });
+  inp.addEventListener('blur', () => finish(true));
+}
+function deletePage(id) {
+  const ps = pages();
+  if (ps.length < 2) { api.toast('A design needs at least one page.', true); return; }
+  const blocks = [...everyNode.values()].filter(n => pageOf(n.obj) === id && n.type !== 'core');
+  const rest = ps.filter(p => p.id !== id);
+  const to = rest[Math.max(0, ps.findIndex(p => p.id === id) - 1)] || rest[0];
+  if (blocks.length && !confirm(`Delete page "${pageName(id)}"? Its ${blocks.length} block${blocks.length === 1 ? '' : 's'} move to "${to.name}" (nothing is deleted).`)) return;
+  pushUndo();
+  for (const n of everyNode.values()) if (pageOf(n.obj) === id) (n.obj.ui ||= {}).page = to.id;
+  api.design.schematicPages = rest;
+  api.markDirty();
+  page = null; showPage(to.id, { focus: undefined }); draw(); paintPages();
+}
+function movePageTab(id, dir) {
+  const ps = pages(), i = ps.findIndex(p => p.id === id), j = i + dir;
+  if (i < 0 || j < 0 || j >= ps.length) return;
+  pushUndo(); [ps[i], ps[j]] = [ps[j], ps[i]]; api.markDirty(); paintPages();
+}
+// The tab bar along the top of the canvas: click a tab to show the page, double-click to rename,
+// drag to reorder, right-click for more. Drag blocks onto a tab to move them to that page.
+function paintPages() {
+  if (!pagesEl) return;
+  const { h } = api;
+  const cur = curPage(), counts = new Map();
+  for (const n of everyNode.values()) if (n.type !== 'core') counts.set(pageOf(n.obj), (counts.get(pageOf(n.obj)) || 0) + 1);
+  const flagsTo = new Map(); // flags on this page that go to other pages, per page
+  for (const r of flagRep.values()) {
+    const fn = everyNode.get(r.flag.id); if (!fn || pageOf(fn.obj) !== cur) continue;
+    for (const f of r.partners) { const pn = everyNode.get(f.id); const pg = pn && pageOf(pn.obj); if (pg && pg !== cur) flagsTo.set(pg, (flagsTo.get(pg) || 0) + 1); }
+  }
+  pagesEl.innerHTML = '';
+  pages().forEach(pg => {
+    const tab = h('div', { class: `page-tab${pg.id === cur ? ' active' : ''}`, draggable: true, 'data-page-tab': pg.id,
+      title: `${pg.name}: ${counts.get(pg.id) || 0} blocks${flagsTo.get(pg.id) ? ` · ${flagsTo.get(pg.id)} flag link${flagsTo.get(pg.id) === 1 ? '' : 's'} from this page` : ''}\nDouble-click to rename · drag to reorder · right-click for more · drop blocks here to move them`,
+      onclick: () => showPage(pg.id), ondblclick: () => renamePage(pg.id),
+      oncontextmenu: e => { e.preventDefault(); openPicker({ x: e.clientX, y: e.clientY, title: pg.name, search: false, onPick: it => it.value(), items: [
+        { label: 'Rename', key: 'dbl-click', value: () => setTimeout(() => renamePage(pg.id), 0) },
+        { label: 'Move left', value: () => movePageTab(pg.id, -1) }, { label: 'Move right', value: () => movePageTab(pg.id, 1) },
+        { label: 'New page', value: addPage },
+        { label: 'Delete page', sub: 'its blocks move to another page', value: () => deletePage(pg.id) },
+      ] }); },
+      ondragstart: e => { e.dataTransfer.setData('application/x-cc-page', pg.id); e.dataTransfer.effectAllowed = 'move'; },
+      ondragover: e => { if (e.dataTransfer.types.includes('application/x-cc-page')) { e.preventDefault(); tab.classList.add('drop-hot'); } },
+      ondragleave: () => tab.classList.remove('drop-hot'),
+      ondrop: e => {
+        const from = e.dataTransfer.getData('application/x-cc-page'); tab.classList.remove('drop-hot');
+        if (!from || from === pg.id) return;
+        e.preventDefault(); pushUndo();
+        const ps = pages(), a = ps.findIndex(p => p.id === from), item = ps.splice(a, 1)[0];
+        ps.splice(ps.findIndex(p => p.id === pg.id) + (a <= ps.findIndex(p => p.id === pg.id) ? 1 : 0), 0, item);
+        api.markDirty(); paintPages();
+      } },
+      h('span', { class: 'page-tab-name' }, pg.name),
+      h('span', { class: 'page-tab-count' }, String(counts.get(pg.id) || 0)),
+      flagsTo.get(pg.id) ? h('span', { class: 'page-tab-flag', title: 'Flags on this page connect to that page' }, '⚑') : null);
+    pagesEl.append(tab);
+  });
+  pagesEl.append(h('button', { class: 'page-add', title: 'New schematic page', onclick: addPage }, '+'));
+}
+
+// Move blocks to another page. Wires between them and blocks left behind become flags.
+function moveToPage(ids, to, { noUndo } = {}) {
+  ids = ids.filter(id => everyNode.has(id));
+  if (!ids.length || to === curPage()) return;
+  if (!noUndo) pushUndo();
+  const moving = new Set(ids), d = api.design;
+  for (const id of ids) { const n = everyNode.get(id); (n.obj.ui ||= {}).page = to; }
+  const crosses = (a, b) => moving.has(a) !== moving.has(b) && everyNode.has(a) && everyNode.has(b) && pageOf(everyNode.get(a).obj) !== pageOf(everyNode.get(b).obj);
+  let made = 0;
+  for (const w of [...d.audioWires]) if (!w.flag && crosses(w.from, w.to)) { wireToFlags({ kind: 'audio', ref: w }, { quiet: true }); made++; }
+  for (const w of [...d.wires]) if (!w.flag && crosses(String(w.from).split('.')[0], String(w.to).split('.')[0])) { wireToFlags({ kind: 'ctrl', ref: w }, { quiet: true }); made++; }
+  sel.clear();
+  api.markDirty(); draw(); drawProps(); paintPages();
+  api.toast(`Moved ${ids.length} block${ids.length === 1 ? '' : 's'} to "${pageName(to)}".${made ? ` ${made} wire${made === 1 ? '' : 's'} to blocks left here became flags.` : ''}`);
+}
+
+// ---------- flags ----------
+const pinFlag = (n, kind, side, key) => n?.obj.ui?.flags?.[flagKey(kind, side, key)];
+const pinLabelOf = (n, kind, side, key) => (kind === 'audio' ? (side === 'out' ? n.outs : n.ins)[Number(key)] || `${side === 'out' ? 'Out' : 'In'} ${Number(key) + 1}` : key);
+// Turn a wire into a pair of flags (named after the source pin unless it already has one).
+function wireToFlags(w, { quiet } = {}) {
+  const d = api.design;
+  let src, dst;
+  if (w.kind === 'audio') { src = { id: w.ref.from, kind: 'audio', side: 'out', key: String(w.ref.fromPin - 1) }; dst = { id: w.ref.to, kind: 'audio', side: 'in', key: String(w.ref.toPin - 1) }; }
+  else {
+    const [fa, ...fr] = String(w.ref.from).split('.'), [ta, ...tr] = String(w.ref.to).split('.');
+    src = { id: fa, kind: 'ctrl', side: 'out', key: fr.join('.') }; dst = { id: ta, kind: 'ctrl', side: 'in', key: tr.join('.') };
+  }
+  const sn = everyNode.get(src.id), dn = everyNode.get(dst.id);
+  if (!sn || !dn) return;
+  if (!quiet) pushUndo();
+  let name = pinFlag(sn, src.kind, 'out', src.key);
+  if (!name) { name = freeSourceName(d, src.kind, `${src.id} ${pinLabelOf(sn, src.kind, 'out', src.key)}`); setFlag(sn.obj, flagKey(src.kind, 'out', src.key), name); }
+  setFlag(dn.obj, flagKey(dst.kind, 'in', dst.key), name);
+  if (w.kind === 'ctrl') for (const [n, key] of [[sn, src.key], [dn, dst.key]]) { const ui = n.obj.ui; ui.pins = [...new Set([...(ui.pins ?? n.ctrl), key])]; }
+  if (w.kind === 'audio') d.audioWires = d.audioWires.filter(x => x !== w.ref); else d.wires = d.wires.filter(x => x !== w.ref);
+  if (!quiet) { selWire = null; api.markDirty(); draw(); drawProps(); api.toast(`The wire is now the flag "${name}".`); }
+}
+// The floating box where you type a flag name for the selected pins.
+let flagBox = null;
+function openFlagEditor(initial) {
+  closeFlagEditor();
+  if (!selPins.length || !svgEl) return;
+  const first = selPins[0], n = nodesById.get(first.id); if (!n) return;
+  const idx = first.kind === 'audio' ? Number(first.key) : n.ctrl.indexOf(first.key);
+  const pos = pinPos(n, first.kind, first.side, idx);
+  const r = svgEl.getBoundingClientRect(), wr = wrapEl.getBoundingClientRect();
+  const sx = pos.x * view.z + view.x + (r.left - wr.left), sy = pos.y * view.z + view.y + (r.top - wr.top);
+  const current = selPins.length === 1 ? pinFlag(n, first.kind, first.side, first.key) || '' : '';
+  // suggestions: names on the other side that still need a partner, then the rest
+  const other = allFlags(api.design).filter(f => f.kind === first.kind && f.side !== first.side);
+  const names = [...new Set(other.map(f => f.name))].sort((a, b) => a.localeCompare(b));
+  const listId = 'cc-flag-names';
+  const inp = api.h('input', { class: 'flag-edit-in', value: initial ?? current, placeholder: first.side === 'out' ? 'Name this output…' : 'Name to connect to…', list: listId, spellcheck: false });
+  const dl = api.h('datalist', { id: listId }, names.map(x => api.h('option', { value: x })));
+  const help = api.h('div', { class: 'flag-edit-help' }, selPins.length > 1 ? `${selPins.length} pins: "Mix" names them Mix 1, Mix 2… · Enter to set · Esc to cancel` : `Enter to set${current ? ' · empty removes the flag' : ''} · Esc to cancel`);
+  flagBox = api.h('div', { class: 'flag-edit', style: { left: `${first.side === 'out' ? sx + 12 : sx - 232}px`, top: `${sy - 16}px` } }, inp, dl, help);
+  wrapEl.append(flagBox);
+  inp.focus(); const L = inp.value.length; inp.setSelectionRange(L, L);
+  inp.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { const v = inp.value; closeFlagEditor(); applyFlagNames(v); }
+    else if (e.key === 'Escape') closeFlagEditor();
+  });
+  inp.addEventListener('blur', () => setTimeout(() => { if (flagBox && !flagBox.contains(document.activeElement)) closeFlagEditor(); }, 120));
+}
+function closeFlagEditor() { flagBox?.remove(); flagBox = null; }
+function applyFlagNames(typed) {
+  const pins = sortPins(selPins);
+  if (!pins.length) return;
+  const { kind, side } = pins[0];
+  const names = sequenceNames(typed, pins.length, { side, design: api.design, kind });
+  if (side === 'out') {
+    const mine = new Set(pins.map(p => `${p.id}|${flagKey(p.kind, p.side, p.key)}`));
+    const taken = new Set(allFlags(api.design).filter(f => f.side === 'out' && f.kind === kind && !mine.has(`${f.id}|${f.fkey}`)).map(f => norm(f.name)));
+    const clash = names.find(x => x && taken.has(norm(x)));
+    if (clash) { api.toast(`Another output is already named "${clash}". An output's flag name must be unique; inputs can share it.`, true); return; }
+  }
+  pushUndo();
+  pins.forEach((p, i) => {
+    const n = everyNode.get(p.id); if (!n) return;
+    setFlag(n.obj, flagKey(p.kind, p.side, p.key), names[i]);
+    if (p.kind === 'ctrl' && names[i]) { const ui = n.obj.ui; ui.pins = [...new Set([...(ui.pins ?? n.ctrl), p.key])]; }
+  });
+  api.markDirty(); draw(); drawProps();
+}
+function sortPins(list) {
+  const order = p => { const n = everyNode.get(p.id); const i = p.kind === 'audio' ? Number(p.key) : n ? n.ctrl.indexOf(p.key) : 0; return [n?.obj.ui.y ?? 0, n?.obj.ui.x ?? 0, i]; };
+  return [...list].sort((a, b) => { const x = order(a), y = order(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; });
+}
+function removeFlags(pins) {
+  const withFlag = pins.filter(p => pinFlag(everyNode.get(p.id), p.kind, p.side, p.key));
+  if (!withFlag.length) return false;
+  pushUndo();
+  for (const p of withFlag) setFlag(everyNode.get(p.id).obj, flagKey(p.kind, p.side, p.key), '');
+  api.markDirty(); draw(); drawProps();
+  return true;
+}
+// Go to the block a flag connects to (switching page if needed).
+function goToFlag(f) {
+  const n = everyNode.get(f.id); if (!n) return;
+  const pg = pageOf(n.obj);
+  if (pg !== curPage()) showPage(pg, { focus: f.id });
+  else { sel = new Set([f.id]); centerOn(f.id); }
+  selFlag = { id: f.id, fkey: f.fkey }; selPins = [];
+  draw(); drawProps();
+}
 // Cached per redraw: a big mixer has thousands of controls.
 let ctrlCache = new Map();
 function controlList(id) { if (!ctrlCache.has(id)) ctrlCache.set(id, controlsOf(api.design, api.live, id)); return ctrlCache.get(id); }
@@ -89,11 +326,13 @@ function allNodes() {
       if (w.from?.startsWith(n.id + '.')) used.add(w.from.slice(n.id.length + 1));
       if (w.to?.startsWith(n.id + '.')) used.add(w.to.slice(n.id.length + 1));
     }
+    for (const fk of Object.keys(ui.flags || {})) { const f = parseFlagKey(fk); if (f.kind === 'ctrl') used.add(f.key); }
     n.ctrl = [...used];
     n.audioRows = Math.max(n.ins.length, n.outs.length);
     n.h = Math.max(56, HEADER + 6 + n.audioRows * ROW + (n.audioRows && n.ctrl.length ? 8 : 0) + n.ctrl.length * ROW + 8 + FOOT);
   }
-  autoPlace(out);
+  const pg = curPage();
+  autoPlace(out.filter(n => pageOf(n.obj) === pg));
   return out;
 }
 
@@ -137,7 +376,7 @@ function pinPos(n, kind, side, i) {
 
 function snapshotState() {
   const d = api.design;
-  return JSON.stringify({ components: d.components, stations: d.stations, audioWires: d.audioWires, wires: d.wires, coreUi: d.coreUi, panels: d.panels });
+  return JSON.stringify({ components: d.components, stations: d.stations, audioWires: d.audioWires, wires: d.wires, coreUi: d.coreUi, panels: d.panels, schematicPages: d.schematicPages });
 }
 function pushUndo() { undo.push(snapshotState()); if (undo.length > 80) undo.shift(); redo.length = 0; }
 function restore(json) {
@@ -167,8 +406,8 @@ function createAt(item, x, y) {
     if (item.type === 'logic') obj.id = uniqueId(LOGIC_LABELS[item.config.kind].replace(/[^A-Za-z]/g, ''));
     api.design.components.push(obj);
   }
-  obj.ui = { x: snap(x), y: snap(y) };
-  sel = new Set([obj.id]); selWire = null;
+  obj.ui = { x: snap(x), y: snap(y), page: curPage() };
+  sel = new Set([obj.id]); selWire = null; selPins = []; selFlag = null;
   noteRecent(item);
   draw();
   clearSpot(obj);
@@ -234,7 +473,16 @@ function paste() {
   pushUndo();
   const d = api.design, map = new Map(), c = structuredClone(clipboard);
   const fresh = [];
-  for (const x of [...c.components, ...c.stations]) { const nid = uniqueId(x.id); map.set(x.id, nid); x.id = nid; x.ui = { ...(x.ui || {}), x: (x.ui?.x || 0) + 48, y: (x.ui?.y || 0) + 48 }; fresh.push(nid); }
+  // Pasted blocks land on this page. Their input flags stay (they receive the same signals); output
+  // flags are dropped, since an output's name must be unique.
+  let dropped = 0;
+  for (const x of [...c.components, ...c.stations]) {
+    const nid = uniqueId(x.id); map.set(x.id, nid); x.id = nid;
+    x.ui = { ...(x.ui || {}), x: (x.ui?.x || 0) + 48, y: (x.ui?.y || 0) + 48, page: curPage() };
+    if (x.ui.flags) { for (const k of Object.keys(x.ui.flags)) if (parseFlagKey(k).side === 'out') { delete x.ui.flags[k]; dropped++; } if (!Object.keys(x.ui.flags).length) delete x.ui.flags; }
+    fresh.push(nid);
+  }
+  if (dropped) setTimeout(() => api.toast(`Pasted. ${dropped} output flag${dropped === 1 ? ' was' : 's were'} left off: output names must be unique.`), 0);
   const re = a => { const [h0, ...r] = String(a).split('.'); return map.has(h0) ? [map.get(h0), ...r].join('.') : a; };
   d.components.push(...c.components); d.stations.push(...c.stations);
   d.audioWires.push(...c.audioWires.map(w => ({ ...w, from: map.get(w.from), to: map.get(w.to) })));
@@ -247,7 +495,12 @@ function paste() {
 
 // ---------- view ----------
 function loadView() { try { return { x: 0, y: 0, z: 1, ...JSON.parse(localStorage.getItem('cc-schematic-view') || '{}') }; } catch { return { x: 0, y: 0, z: 1 }; } }
-function saveView() { try { localStorage.setItem('cc-schematic-view', JSON.stringify(view)); } catch {} }
+function saveView() {
+  try {
+    localStorage.setItem('cc-schematic-view', JSON.stringify(view));
+    if (api?.design && page) { const v = pageViews(); v[page] = { x: view.x, y: view.y, z: view.z }; localStorage.setItem(PAGE_VIEWS, JSON.stringify(v)); }
+  } catch {}
+}
 function applyView() { if (vpEl) vpEl.setAttribute('transform', `translate(${view.x},${view.y}) scale(${view.z})`); if (zoomLabel) zoomLabel.textContent = `${Math.round(view.z * 100)}%`; saveView(); }
 const snap = v => Math.round(v / SNAP) * SNAP;
 function toWorld(e) { const r = svgEl.getBoundingClientRect(); return { x: (e.clientX - r.left - view.x) / view.z, y: (e.clientY - r.top - view.y) / view.z }; }
@@ -290,20 +543,23 @@ function drawNode(n) {
   n.ins.forEach((name, i) => {
     const y = HEADER + 6 + i * ROW + ROW / 2;
     g.append(el('text', { x: 10, y: y + 3.5, class: 'sn-pin-label' }, n.outs.length ? fitText(name, 13) : fitText(name, 26), el('title', {}, name)));
-    g.append(el('circle', { cx: 0, cy: y, r: 5, class: 'pin audio', 'data-pin': `${n.id}|audio|in|${i}` }));
+    g.append(el('circle', { cx: 0, cy: y, r: 5, class: `pin audio${pinSelected(n.id, 'audio', 'in', String(i)) ? ' pin-sel' : ''}`, 'data-pin': `${n.id}|audio|in|${i}` }));
+    flagTag(g, n, 'audio', 'in', String(i), y);
   });
   n.outs.forEach((name, i) => {
     const y = HEADER + 6 + i * ROW + ROW / 2;
     g.append(el('text', { x: W - 10, y: y + 3.5, class: 'sn-pin-label', 'text-anchor': 'end' }, n.ins.length ? fitText(name, 13) : fitText(name, 26), el('title', {}, name)));
-    g.append(el('circle', { cx: W, cy: y, r: 5, class: 'pin audio', 'data-pin': `${n.id}|audio|out|${i}` }));
+    g.append(el('circle', { cx: W, cy: y, r: 5, class: `pin audio${pinSelected(n.id, 'audio', 'out', String(i)) ? ' pin-sel' : ''}`, 'data-pin': `${n.id}|audio|out|${i}` }));
+    flagTag(g, n, 'audio', 'out', String(i), y);
   });
   if (n.audioRows && n.ctrl.length) g.append(el('line', { x1: 8, x2: W - 8, y1: HEADER + 6 + n.audioRows * ROW + 4, y2: HEADER + 6 + n.audioRows * ROW + 4, class: 'sn-sep' }));
   n.ctrl.forEach((name, i) => {
     const y = HEADER + 6 + n.audioRows * ROW + (n.audioRows ? 8 : 0) + i * ROW + ROW / 2;
     const meta = controlMeta(n.id, name);
     g.append(el('text', { x: W / 2, y: y + 3.5, class: 'sn-pin-label ctrl', 'text-anchor': 'middle' }, name));
-    if (!meta || meta.mode !== 'r') g.append(el('rect', { x: -5, y: y - 5, width: 10, height: 10, rx: 2, class: 'pin ctrl', 'data-pin': `${n.id}|ctrl|in|${name}` }));
-    g.append(el('rect', { x: W - 5, y: y - 5, width: 10, height: 10, rx: 2, class: 'pin ctrl', 'data-pin': `${n.id}|ctrl|out|${name}` }));
+    if (!meta || meta.mode !== 'r') { g.append(el('rect', { x: -5, y: y - 5, width: 10, height: 10, rx: 2, class: `pin ctrl${pinSelected(n.id, 'ctrl', 'in', name) ? ' pin-sel' : ''}`, 'data-pin': `${n.id}|ctrl|in|${name}` })); flagTag(g, n, 'ctrl', 'in', name, y); }
+    g.append(el('rect', { x: W - 5, y: y - 5, width: 10, height: 10, rx: 2, class: `pin ctrl${pinSelected(n.id, 'ctrl', 'out', name) ? ' pin-sel' : ''}`, 'data-pin': `${n.id}|ctrl|out|${name}` }));
+    flagTag(g, n, 'ctrl', 'out', name, y);
   });
   // footer: add or remove control pins without leaving the canvas
   const fy = n.h - FOOT / 2 - 3;
@@ -313,6 +569,30 @@ function drawNode(n) {
     el('title', {}, 'Choose which controls show as square pins, so you can wire them'));
   g.append(add);
   return g;
+}
+
+const pinSelected = (id, kind, side, key) => selPins.some(p => p.id === id && p.kind === kind && p.side === side && p.key === key);
+// A flag: a tag beside the pin with its name, pointing away from the block. Dashed red when it
+// connects to nothing (or has a problem); hover for where it goes.
+function flagTag(g, n, kind, side, key, y) {
+  const fkey = flagKey(kind, side, key), name = n.obj.ui?.flags?.[fkey];
+  if (!name) return;
+  const r = flagRep.get(`${n.id}|${fkey}`);
+  const shown = name.length > 22 ? name.slice(0, 21) + '…' : name;
+  const tw = Math.max(28, shown.length * 6.1 + 16), stub = 12, hh = 15;
+  const isSel = selFlag && selFlag.id === n.id && selFlag.fkey === fkey;
+  const where = (r?.partners || []).map(f => { const pn = everyNode.get(f.id); return `${f.id} · ${pn ? pinLabelOf(pn, f.kind, f.side, f.key) : f.key}${pn && pageOf(pn.obj) !== curPage() ? ` (page ${pageName(pageOf(pn.obj))})` : ''}`; });
+  const tip = `${side === 'out' ? 'Output' : 'Input'} flag "${name}"\n${r?.error ? '⚠ ' + r.error : (side === 'out' ? '→ ' : '← ') + where.join('\n   ')}\nDouble-click to go there.`;
+  const x0 = side === 'out' ? W + stub : -stub - tw;
+  const pts = side === 'out'
+    ? `${x0},${y - hh / 2} ${x0 + tw - 7},${y - hh / 2} ${x0 + tw},${y} ${x0 + tw - 7},${y + hh / 2} ${x0},${y + hh / 2}`
+    : `${x0 + tw},${y - hh / 2} ${x0 + 7},${y - hh / 2} ${x0},${y} ${x0 + 7},${y + hh / 2} ${x0 + tw},${y + hh / 2}`;
+  const tag = el('g', { class: `flag ${kind}${r?.error ? ' bad' : ''}${isSel ? ' sel' : ''}`, 'data-flag': `${n.id}|${fkey}` },
+    el('line', { x1: side === 'out' ? W + 5 : -5, y1: y, x2: side === 'out' ? x0 : x0 + tw, y2: y, class: 'flag-stub' }),
+    el('polygon', { points: pts, class: 'flag-body' }),
+    el('text', { x: side === 'out' ? x0 + 6 : x0 + tw - 6, y: y + 3.5, 'text-anchor': side === 'out' ? 'start' : 'end', class: 'flag-text' }, shown),
+    el('title', {}, tip));
+  g.append(tag);
 }
 
 function wireEnds(w) {
@@ -333,14 +613,20 @@ let zoomLabel = null;
 function draw() {
   if (!vpEl) return;
   ctrlCache = new Map();
-  const nodes = allNodes();
+  const every = allNodes(), pg = curPage();
+  everyNode = new Map(every.map(n => [n.id, n]));
+  const nodes = every.filter(n => pageOf(n.obj) === pg);
   nodesById = new Map(nodes.map(n => [n.id, n]));
+  flagRep = flagReport(api.design);
+  selPins = selPins.filter(p => nodesById.has(p.id));
+  if (selFlag && !flagRep.has(`${selFlag.id}|${selFlag.fkey}`)) selFlag = null;
   vpEl.innerHTML = '';
   vpEl.append(el('rect', { x: -50000, y: -50000, width: 100000, height: 100000, fill: 'url(#cc-grid)', 'data-bg': '1' }));
   const wiresG = el('g', { class: 'wires' });
   wireEls = [];
   const all = [...api.design.audioWires.map(ref => ({ kind: 'audio', ref })), ...api.design.wires.map(ref => ({ kind: 'ctrl', ref }))];
   for (const w of all) {
+    if (w.ref.flag) continue; // made by flags: drawn as flags, not wires
     const ends = wireEnds(w);
     if (!ends) continue;
     const d = wirePath(...ends), isSel = selWire && selWire.ref === w.ref;
@@ -356,10 +642,12 @@ function draw() {
   vpEl.append(el('rect', { class: 'marquee', id: 'cc-marquee', x: 0, y: 0, width: 0, height: 0, visibility: 'hidden' }));
   vpEl.append(el('text', { class: 'wire-hint', id: 'cc-wire-hint', visibility: 'hidden' }));
   applyView();
+  paintPages();
 }
 
 function refreshWires(ids) {
   for (const { w, vis, hit } of wireEls) {
+    if (w.ref.flag) continue;
     const touches = w.kind === 'audio' ? ids.has(w.ref.from) || ids.has(w.ref.to) : ids.has(String(w.ref.from).split('.')[0]) || ids.has(String(w.ref.to).split('.')[0]);
     if (!touches) continue;
     const ends = wireEnds(w); if (!ends) continue;
@@ -430,20 +718,35 @@ function onDown(e) {
   closePicker();
   if (e.button === 1 || (e.button === 0 && spaceDown)) { drag = { mode: 'pan', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y }; svgEl.setPointerCapture(e.pointerId); e.preventDefault(); return; }
   if (e.button !== 0) return;
-  const pin = e.target.closest('[data-pin]'), wire = e.target.closest('[data-wire]'), node = e.target.closest('[data-node]'), addPins = e.target.closest('[data-addpins]');
+  const pin = e.target.closest('[data-pin]'), wire = e.target.closest('[data-wire]'), node = e.target.closest('[data-node]'), addPins = e.target.closest('[data-addpins]'), flag = e.target.closest('[data-flag]');
   const p = toWorld(e);
+  closeFlagEditor();
+  if (flag) {
+    const [id, ...fk] = flag.dataset.flag.split('|'), fkey = fk.join('|');
+    // second click on the same flag: go to the other end (the DOM isn't rebuilt between clicks,
+    // so this works like a double-click)
+    const now = Date.now(), again = lastFlagClick && lastFlagClick.key === flag.dataset.flag && now - lastFlagClick.t < 450;
+    lastFlagClick = { key: flag.dataset.flag, t: now };
+    if (again) { lastFlagClick = null; const r = flagRep.get(`${id}|${fkey}`); if (r?.partners.length) goToFlag(r.partners[0]); else api.toast(r?.error || 'This flag connects to nothing yet.', true); e.preventDefault(); return; }
+    selFlag = { id, fkey }; selPins = []; sel.clear(); selWire = null;
+    vpEl.querySelectorAll('.sn.sel, .flag.sel, .pin.pin-sel').forEach(x => x.classList.remove('sel', 'pin-sel'));
+    flag.classList.add('sel');
+    drawProps(); e.preventDefault(); return;
+  }
   if (addPins) { e.preventDefault(); const id = addPins.dataset.addpins; sel = new Set([id]); selWire = null; draw(); drawProps(); pinPicker(id, e.clientX, e.clientY); return; }
   if (pin) {
     const [id, kind, side, key] = pin.dataset.pin.split('|');
     const n = nodesById.get(id);
     const idx = kind === 'audio' ? Number(key) : n.ctrl.indexOf(key);
     const from = { id, kind, side, key };
-    drag = { mode: 'wire', from, start: pinPos(n, kind, side, idx), targets: wireTargets(from), hot: null };
+    drag = { mode: 'wire', from, start: pinPos(n, kind, side, idx), targets: wireTargets(from), hot: null, sx: e.clientX, sy: e.clientY, moved: false, shift: e.shiftKey || e.metaKey };
     svgEl.classList.add(`wiring-${kind}`, `wiring-from-${side}`);
     svgEl.setPointerCapture(e.pointerId);
     e.preventDefault(); return;
   }
-  if (wire) { selWire = wire.cc_wire; sel.clear(); draw(); drawProps(); return; }
+  if (wire) { selWire = wire.cc_wire; sel.clear(); selPins = []; selFlag = null; draw(); drawProps(); return; }
+  selFlag = null;
+  if (!e.shiftKey) selPins = [];
   if (node) {
     const id = node.dataset.node;
     if (e.shiftKey || e.metaKey) { sel.has(id) ? sel.delete(id) : sel.add(id); }
@@ -476,7 +779,14 @@ function onMove(e) {
     const ids = new Set();
     for (const s of drag.starts) { s.n.obj.ui.x = snap(s.x + dx); s.n.obj.ui.y = snap(s.y + dy); s.n.g.setAttribute('transform', `translate(${s.n.obj.ui.x},${s.n.obj.ui.y})`); ids.add(s.n.id); }
     refreshWires(ids);
+    // over a page tab: let go to move the blocks to that page
+    const tab = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-page-tab]');
+    pagesEl?.querySelectorAll('.page-tab.drop-hot').forEach(x => x.classList.remove('drop-hot'));
+    drag.toPage = tab && tab.dataset.pageTab !== curPage() ? tab.dataset.pageTab : null;
+    if (drag.toPage) tab.classList.add('drop-hot');
   } else if (drag.mode === 'wire') {
+    if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 5) return; // still a click on the pin
+    drag.moved = true;
     // snap to the nearest compatible pin
     let best = null, bd = HOT_RADIUS / view.z;
     for (const t of drag.targets) { const d = Math.hypot(t.pos.x - p.x, t.pos.y - p.y); if (d < bd) { bd = d; best = t; } }
@@ -514,7 +824,11 @@ function onUp(e) {
   if (!drag) return;
   const d = drag; drag = null;
   svgEl.classList.remove('wiring-audio', 'wiring-ctrl', 'wiring-from-in', 'wiring-from-out');
-  if (d.mode === 'move' && d.moved) { undo.push(d.before); redo.length = 0; api.markDirty(); }
+  if (d.mode === 'move' && d.moved) {
+    pagesEl?.querySelectorAll('.page-tab.drop-hot').forEach(x => x.classList.remove('drop-hot'));
+    if (d.toPage) { for (const st of d.starts) { st.n.obj.ui.x = st.x; st.n.obj.ui.y = st.y; } moveToPage(d.starts.map(st => st.n.id), d.toPage); return; }
+    undo.push(d.before); redo.length = 0; api.markDirty();
+  }
   if (d.mode === 'marquee') { document.getElementById('cc-marquee')?.setAttribute('visibility', 'hidden'); drawProps(); }
   if (d.mode === 'wire') {
     document.getElementById('cc-temp-wire')?.setAttribute('d', '');
@@ -522,6 +836,15 @@ function onUp(e) {
     d.hotEl?.classList.remove('pin-hot');
     for (const g of vpEl.querySelectorAll('.sn.drop-hot')) g.classList.remove('drop-hot');
     if (e.type === 'pointercancel') return;
+    if (!d.moved) { // a click on a pin: select it (Shift adds pins); then type to give it a flag
+      const pinRef = d.from;
+      if (d.shift && selPins.length && (selPins[0].kind !== pinRef.kind || selPins[0].side !== pinRef.side)) selPins = [];
+      if (d.shift) { const i = selPins.findIndex(x => x.id === pinRef.id && x.kind === pinRef.kind && x.side === pinRef.side && x.key === pinRef.key); if (i >= 0) selPins.splice(i, 1); else selPins.push(pinRef); }
+      else selPins = [pinRef];
+      sel.clear(); selWire = null; selFlag = null;
+      draw(); drawProps();
+      return;
+    }
     const p = toWorld(e);
     if (d.hot) { connect(d.from, d.hot, { count: e.shiftKey && d.hot.kind === 'audio' ? multiCount(d.from, d.hot) : 1 }); return; }
     const n = nodeAt(p);
@@ -630,6 +953,14 @@ function onKey(e) {
   const mod = e.metaKey || e.ctrlKey;
   if (e.code === 'Space') { spaceDown = e.type === 'keydown'; svgEl?.classList.toggle('panning', spaceDown); e.preventDefault(); return; }
   if (e.type !== 'keydown') return;
+  // Pins or a flag selected: start typing to name a flag (Q-SYS Signal Names); Delete removes it.
+  if ((selPins.length || selFlag) && !mod && !e.altKey) {
+    const flagPins = () => { if (selPins.length) return selPins; const f = parseFlagKey(selFlag.fkey); return [{ id: selFlag.id, ...f }]; };
+    if (e.key.length === 1 && e.key !== ' ') { e.preventDefault(); selPins = flagPins(); openFlagEditor(e.key); return; }
+    if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); selPins = flagPins(); openFlagEditor(); return; }
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); const ps = flagPins(); selFlag = null; if (!removeFlags(ps)) api.toast('Type a name to give the pin a flag.'); return; }
+    if (e.key === 'Escape') { selPins = []; selFlag = null; closeFlagEditor(); draw(); drawProps(); return; }
+  }
   if (e.key === 'Delete' || e.key === 'Backspace') {
     e.preventDefault();
     if (selWire) {
@@ -685,8 +1016,24 @@ function pinPicker(id, cx, cy) {
 // ---------- right-click menus ----------
 function onContext(e) {
   e.preventDefault();
-  const node = e.target.closest('[data-node]'), wire = e.target.closest('[data-wire]');
+  const node = e.target.closest('[data-node]'), wire = e.target.closest('[data-wire]'), pinT = e.target.closest('[data-pin]'), flagT = e.target.closest('[data-flag]');
   const run = it => it.value();
+  if (pinT || flagT) {
+    let ref;
+    if (flagT) { const [id, ...fk] = flagT.dataset.flag.split('|'); ref = { id, ...parseFlagKey(fk.join('|')) }; }
+    else { const [id, kind, side, key] = pinT.dataset.pin.split('|'); ref = { id, kind, side, key }; }
+    const n = nodesById.get(ref.id), fkey = flagKey(ref.kind, ref.side, ref.key), name = pinFlag(n, ref.kind, ref.side, ref.key);
+    const r = flagRep.get(`${ref.id}|${fkey}`);
+    if (!selPins.some(p => p.id === ref.id && p.kind === ref.kind && p.side === ref.side && p.key === ref.key)) selPins = [ref];
+    selFlag = name ? { id: ref.id, fkey } : null; sel.clear(); selWire = null; draw(); drawProps();
+    const items = [
+      { label: name ? 'Rename flag…' : selPins.length > 1 ? `Name ${selPins.length} flags…` : 'Add a flag…', key: 'type', sub: 'connect without a wire, on any page', value: () => setTimeout(() => openFlagEditor(), 0) },
+      ...(r?.partners || []).slice(0, 8).map(f => ({ label: `Go to ${f.id} · ${pinLabelOf(everyNode.get(f.id), f.kind, f.side, f.key)}`, sub: pageOf(everyNode.get(f.id).obj) !== curPage() ? `page ${pageName(pageOf(everyNode.get(f.id).obj))}` : 'this page', value: () => goToFlag(f) })),
+      name ? { label: 'Remove flag', key: '⌫', value: () => removeFlags([ref]) } : null,
+    ].filter(Boolean);
+    openPicker({ x: e.clientX, y: e.clientY, title: `${ref.id} · ${pinLabelOf(n, ref.kind, ref.side, ref.key)}${name ? ` · flag "${name}"` : ''}`, search: false, items, onPick: run });
+    return;
+  }
   if (node) {
     const id = node.dataset.node, n = nodesById.get(id);
     if (!sel.has(id)) { sel = new Set([id]); selWire = null; draw(); drawProps(); }
@@ -694,12 +1041,14 @@ function onContext(e) {
     const items = many ? [
       { label: `Copy ${sel.size} blocks`, key: '⌘C', value: () => copySel() },
       { label: `Duplicate ${sel.size} blocks`, key: '⌘D', value: () => { copySel(); paste(); } },
+      { label: `Move ${sel.size} blocks to page…`, value: () => setTimeout(() => pagePicker([...sel], e.clientX, e.clientY), 0) },
       { label: `Delete ${sel.size} blocks`, key: '⌫', value: () => deleteNodes([...sel]) },
     ] : [
       { label: 'Open control panel', key: 'dbl-click', value: () => openFloat(id) },
       { label: 'Control pins…', value: () => setTimeout(() => pinPicker(id, e.clientX, e.clientY), 0) },
       api.addToPanel ? { label: 'Put its controls on a panel…', value: () => setTimeout(() => panelPicker(id, e.clientX, e.clientY), 0) } : null,
       n.type !== 'core' ? { label: 'Duplicate', key: '⌘D', value: () => { copySel(); paste(); } } : null,
+      { label: 'Move to page…', sub: pageName(curPage()), value: () => setTimeout(() => pagePicker([id], e.clientX, e.clientY), 0) },
       n.type !== 'core' ? { label: 'Delete', key: '⌫', value: () => deleteNodes([id]) } : null,
     ].filter(Boolean);
     openPicker({ x: e.clientX, y: e.clientY, title: many ? `${sel.size} selected` : id, search: false, items, onPick: run });
@@ -710,12 +1059,28 @@ function onContext(e) {
     selWire = w; sel.clear(); draw(); drawProps();
     const items = [
       w.kind === 'ctrl' ? { label: w.ref.invert ? 'Don\'t invert' : 'Invert (on ↔ off)', value: () => { pushUndo(); w.ref.invert = !w.ref.invert; api.markDirty(); draw(); drawProps(); } } : null,
+      { label: 'Replace with flags', sub: 'a named pair instead of the wire', value: () => wireToFlags(w) },
       { label: 'Delete wire', key: '⌫', value: () => onKey({ type: 'keydown', key: 'Delete', preventDefault() {}, target: document.body }) },
     ].filter(Boolean);
     openPicker({ x: e.clientX, y: e.clientY, title: w.kind === 'audio' ? 'Audio wire' : 'Control wire', search: false, items, onPick: run });
     return;
   }
   quickAdd(e.clientX, e.clientY, toWorld(e));
+}
+
+// Pick a schematic page to move blocks to.
+function pagePicker(ids, cx, cy) {
+  const items = pages().filter(p => p.id !== curPage()).map(p => ({ label: p.name, sub: `${[...everyNode.values()].filter(n => pageOf(n.obj) === p.id).length} blocks`, value: p.id }));
+  items.push({ label: '+ New page', value: null });
+  openPicker({ x: cx, y: cy, title: `Move ${ids.length === 1 ? ids[0] : `${ids.length} blocks`} to page`, items, search: items.length > 8,
+    onPick: it => {
+      if (it.value) return moveToPage(ids, it.value);
+      pushUndo();
+      const ps = pages(); let i = ps.length + 1; while (ps.some(p => p.name === `Page ${i}`)) i++;
+      let k = 1; while (ps.some(p => p.id === `p${k}`)) k++;
+      ps.push({ id: `p${k}`, name: `Page ${i}` });
+      moveToPage(ids, `p${k}`, { noUndo: true });
+    } });
 }
 
 // Pick a panel page for a block's controls.
@@ -748,6 +1113,7 @@ function drawProps() {
     pad.append(h('button', { class: 'ghost small danger', style: { marginTop: '12px' }, onclick: () => onKey({ type: 'keydown', key: 'Delete', preventDefault() {}, target: document.body }) }, 'Delete wire'));
     return;
   }
+  if (selFlag || selPins.length) { drawFlagProps(pad); return; }
   if (!sel.size) {
     pad.append(h('h2', {}, 'Schematic'),
       h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Add blocks from the library, or double-click the canvas (or press /) and type what you want. Drag from a pin to wire it. Save to Core & Run runs the design on this Mac mini.'),
@@ -840,6 +1206,42 @@ function drawProps() {
 }
 let propsRedraw = 0;
 
+// Properties for selected pins / a selected flag: its name, what it connects to, and where.
+function drawFlagProps(pad) {
+  const { h } = api;
+  const pins = selFlag && !selPins.length ? [{ id: selFlag.id, ...parseFlagKey(selFlag.fkey) }] : selPins;
+  const first = pins[0], n = everyNode.get(first.id);
+  if (!n) return;
+  const kindWord = first.kind === 'audio' ? 'audio' : 'control';
+  const sideWord = first.side === 'out' ? 'output' : 'input';
+  pad.append(h('h2', {}, pins.length > 1 ? `${pins.length} ${kindWord} ${sideWord}s` : `${first.id} · ${pinLabelOf(n, first.kind, first.side, first.key)}`),
+    h('div', { class: 'muted', style: { marginBottom: '10px' } }, pins.length > 1 ? `Selected ${kindWord} ${sideWord} pins. Type a name to flag them all: "Mix" names them Mix 1, Mix 2…` : `An ${kindWord} ${sideWord} pin.`));
+  for (const p of pins.slice(0, 24)) {
+    const pn = everyNode.get(p.id), fkey = flagKey(p.kind, p.side, p.key), name = pinFlag(pn, p.kind, p.side, p.key);
+    const r = flagRep.get(`${p.id}|${fkey}`);
+    const box = h('div', { class: 'flag-card' });
+    if (pins.length > 1) box.append(h('div', { class: 'muted', style: { fontSize: '12px' } }, `${p.id} · ${pinLabelOf(pn, p.kind, p.side, p.key)}`));
+    if (!name) box.append(h('div', { class: 'muted', style: { fontSize: '13px' } }, 'No flag. Start typing to add one.'));
+    else {
+      box.append(h('div', { class: `flag-chip ${p.kind}${r?.error ? ' bad' : ''}` }, name));
+      if (r?.error) box.append(h('div', { class: 'flag-err' }, r.error));
+      const list = h('div', { class: 'flag-links' });
+      for (const f of r?.partners || []) {
+        const fn = everyNode.get(f.id), pg = fn ? pageOf(fn.obj) : null;
+        list.append(h('button', { class: 'ghost small flag-go', title: 'Go to this pin', onclick: () => goToFlag(f) },
+          `${first.side === 'out' ? '→' : '←'} ${f.id} · ${fn ? pinLabelOf(fn, f.kind, f.side, f.key) : f.key}`, h('span', { class: 'muted' }, pg === curPage() ? 'this page' : `page ${pageName(pg)}`)));
+      }
+      box.append(list);
+    }
+    pad.append(box);
+  }
+  pad.append(h('div', { style: { display: 'flex', gap: '6px', marginTop: '10px', flexWrap: 'wrap' } },
+    h('button', { class: 'primary small', onclick: () => { selPins = pins; openFlagEditor(); } }, pins.some(p => pinFlag(everyNode.get(p.id), p.kind, p.side, p.key)) ? 'Rename flag…' : 'Add flag…'),
+    pins.some(p => pinFlag(everyNode.get(p.id), p.kind, p.side, p.key)) ? h('button', { class: 'ghost small danger', onclick: () => { selFlag = null; removeFlags(pins); } }, 'Remove flag') : null));
+  pad.append(h('h3', {}, 'Flags'),
+    h('div', { class: 'muted', style: { fontSize: '13px' } }, 'A flag connects pins without a wire, on this page or any other: an output flag feeds every input flag with the same name (names aren\'t case sensitive). Click a pin and start typing to name it; Shift-click more pins of the same kind to name several at once. Double-click a flag to jump to the other end.'));
+}
+
 // ---------- floating control panels (double-click a block) ----------
 function openFloat(id) {
   if (!floats.has(id)) floats.set(id, { x: 24 + floats.size * 28, y: 64 + floats.size * 28 });
@@ -850,8 +1252,8 @@ function drawFloats() {
   wrapEl.querySelectorAll('.cc-float').forEach(x => x.remove());
   const { h } = api;
   for (const [id, pos] of floats) {
-    if (!nodesById.has(id)) { floats.delete(id); continue; }
-    const n = nodesById.get(id);
+    if (!everyNode.has(id)) { floats.delete(id); continue; }
+    const n = everyNode.get(id);
     const live = liveComp(id);
     let ed = null;
     if (!pos.list) {
@@ -939,7 +1341,8 @@ export function renderSchematic(main, theApi) {
   svgEl.addEventListener('wheel', onWheel, { passive: false });
   svgEl.addEventListener('dblclick', e => {
     const t = document.elementFromPoint(e.clientX, e.clientY);
-    const node = t?.closest?.('[data-node]');
+    const node = t?.closest?.('[data-node]'), fl = t?.closest?.('[data-flag]');
+    if (fl) return; // handled on the second pointerdown
     if (node && !t.closest('[data-pin]') && !t.closest('[data-addpins]')) openFloat(node.dataset.node);
     else if (!node && !t?.closest?.('[data-wire]')) quickAdd(e.clientX, e.clientY, toWorld(e));
   });
@@ -982,7 +1385,9 @@ export function renderSchematic(main, theApi) {
     h('button', { class: 'ghost small', title: 'Fit (F)', onclick: fit }, 'Fit'),
     h('button', { class: 'ghost small', title: 'Undo (⌘Z)', onclick: () => onKey({ type: 'keydown', key: 'z', metaKey: true, preventDefault() {}, target: document.body }) }, 'Undo'),
     h('button', { class: 'ghost small', title: 'Redo (⇧⌘Z)', onclick: () => onKey({ type: 'keydown', key: 'z', metaKey: true, shiftKey: true, preventDefault() {}, target: document.body }) }, 'Redo'));
-  wrapEl.append(svgEl, tools);
+  pagesEl = h('div', { class: 'schem-pages' });
+  const pv = pageViews()[curPage()]; if (pv) Object.assign(view, pv);
+  wrapEl.append(svgEl, tools, pagesEl);
   const center = h('div', { class: 'col fill', style: { position: 'relative', overflow: 'hidden' } }, wrapEl);
 
   propsEl = h('div', { class: 'col right', style: { width: '340px' } });

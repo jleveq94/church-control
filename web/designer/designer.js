@@ -4,6 +4,7 @@ import { DSP_KINDS, dspPins, dspConfig } from '/shared/dsp-schema.js';
 import { renderSchematic, refreshSchematic } from './schematic.js';
 import { openPicker } from './picker.js';
 import { dialog } from './properties.js';
+import { syncFlags } from '/shared/flags.js';
 import { renderBlocks, blockConfigEditor, pickAndImport, dropTarget } from './blocks-ui.js';
 import { renderEmulator, designFileButtons } from './emulator-ui.js';
 import { renderPanels, panelCanvasNodes, addComponentToPanel } from './panel-editor.js';
@@ -49,10 +50,16 @@ function setDirty(v) {
   const st = $('#coreState');
   if (st) { st.textContent = v ? 'Unsaved changes' : (baseVersion ? `In sync with Core · v${baseVersion}` : ''); st.classList.toggle('dirty', v); st.title = v ? 'Your changes are kept in this browser. Save to Core & Run (F5) runs them; Load from Core (F8) throws them away.' : 'The designer shows the design running on the Core.'; }
 }
-function normalize(d) { d.components ||= []; d.wires ||= []; d.audioWires ||= []; d.panels ||= []; d.stations ||= []; return d; }
+function normalize(d) {
+  d.components ||= []; d.wires ||= []; d.audioWires ||= []; d.panels ||= []; d.stations ||= [];
+  if (!Array.isArray(d.schematicPages) || !d.schematicPages.length) d.schematicPages = [{ id: 'p1', name: 'Page 1' }];
+  syncFlags(d);
+  return d;
+}
 const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(t).toLocaleString(); };
 
-function markDirty() { setDirty(true); saveDraft(); }
+// Every change goes through here: flags (signal names) are turned back into wires first.
+function markDirty() { if (design) syncFlags(design); setDirty(true); saveDraft(); }
 function compDef(id) { return design.components.find(c => c.id === id); }
 function liveComp(id) { return live.find(c => c.id === id); }
 
@@ -248,7 +255,7 @@ function check(obj, key, after) {
   return h('input', { type: 'checkbox', checked: !!obj[key], onchange: e => { obj[key] = e.target.checked; markDirty(); after?.(); } });
 }
 // rows: array of objects; cols: [{key,label,type:'text'|'number'|'select'|'check', options, width, placeholder}]
-function tableEditor(rows, cols, { addLabel = 'Add row', newRow = () => ({}), onChange } = {}) {
+function tableEditor(rows, cols, { addLabel = 'Add row', newRow = () => ({}), onChange, commit } = {}) {
   const wrap = h('div');
   const draw = () => {
     wrap.innerHTML = '';
@@ -263,10 +270,10 @@ function tableEditor(rows, cols, { addLabel = 'Add row', newRow = () => ({}), on
         if (c.list) inp.setAttribute('list', c.list);
         tr.append(h('td', {}, inp));
       }
-      tr.append(h('td', {}, h('button', { class: 'ghost small danger', title: 'Remove', onclick: () => { rows.splice(i, 1); markDirty(); draw(); onChange?.(); } }, '✕')));
+      tr.append(h('td', {}, h('button', { class: 'ghost small danger', title: 'Remove', onclick: () => { rows.splice(i, 1); commit?.(); markDirty(); draw(); onChange?.(); } }, '✕')));
       t.append(tr);
     });
-    wrap.append(t, h('button', { class: 'ghost small', style: { marginTop: '6px' }, onclick: () => { rows.push(newRow()); markDirty(); draw(); onChange?.(); } }, `+ ${addLabel}`));
+    wrap.append(t, h('button', { class: 'ghost small', style: { marginTop: '6px' }, onclick: () => { rows.push(newRow()); commit?.(); markDirty(); draw(); onChange?.(); } }, `+ ${addLabel}`));
   };
   draw();
   return wrap;
@@ -555,11 +562,14 @@ function liveControls(id) {
 function renderWiring(main) {
   const pad = h('div', { class: 'pad', style: { maxWidth: '1000px' } });
   pad.append(h('h2', {}, 'Wiring'), h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'When the source control changes, the destination gets the same value. Use it to tie logic, devices and custom controls together.'));
-  pad.append(tableEditor(design.wires, [
+  const flagged = design.wires.filter(w => w.flag);
+  if (flagged.length) pad.append(h('div', { class: 'muted', style: { marginBottom: '10px' } }, `Plus ${flagged.length} connection${flagged.length > 1 ? 's' : ''} made by flags on the Schematic: ${flagged.map(w => `⚑ ${w.flag} (${w.from} → ${w.to})`).join(', ')}.`));
+  const manual = design.wires.filter(w => !w.flag);
+  pad.append(tableEditor(manual, [
     { key: 'from', label: 'Source control', list: 'addrList', placeholder: 'Lights.service' },
     { key: 'to', label: 'Destination control', list: 'addrList', placeholder: 'Scenes.load.1' },
     { key: 'invert', label: 'Invert', type: 'check', width: '60px' }],
-    { addLabel: 'Add wire', newRow: () => ({ from: '', to: '', invert: false }) }));
+    { addLabel: 'Add wire', newRow: () => ({ from: '', to: '', invert: false }), commit: () => { design.wires = [...manual, ...design.wires.filter(w => w.flag)]; } }));
   main.append(h('div', { class: 'col fill' }, pad));
 }
 
@@ -609,6 +619,7 @@ function renderAudio(main) {
       const t = h('table', { class: 't', style: { marginTop: '6px' } }, h('tr', {}, h('th', { style: { width: '160px' } }, 'Input'), h('th', {}, 'Gets audio from'), h('th', { style: { width: '230px' } }, bulk)));
       pn.ins.forEach((name, i) => {
         const cur = sourceOf(b.id, i + 1);
+        if (cur?.flag) { t.append(h('tr', {}, h('td', {}, name), h('td', { colSpan: 2 }, h('span', { class: 'muted', title: 'Set by a flag on the Schematic. Rename or remove the flag there.' }, `⚑ ${cur.flag} ← ${cur.from} · out ${cur.fromPin}`)))); return; }
         const sel = h('select', { onchange: e => { setSource(b.id, i + 1, e.target.value); render(); } },
           h('option', { value: '' }, '— nothing —'),
           sources.filter(sx => sx.block !== b.id).map(sx => h('option', { value: sx.value, selected: cur && `${cur.from}|${cur.fromPin}` === sx.value }, sx.label)));

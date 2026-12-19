@@ -204,6 +204,33 @@ ok(await waitFor(() => typeof val('DanteOut.meter.1') === 'number' && val('Dante
 wsSend({ t: 'set', addr: 'Tone.mute', value: false });
 ok(await waitFor(() => val('DanteOut.meter.1') > -50, 5000), `test tone flows Tone → Main mixer → level → EQ → limiter → Dante out 1 (${val('DanteOut.meter.1')} dB)`);
 ok(await waitFor(() => val('DanteOut.meter.3') <= -59), 'lobby output stays quiet: the tone isn\'t routed there');
+// Flags (Q-SYS signal names) across schematic pages: replace the Tone → Main wire with a pair of flags.
+const df = structuredClone(design);
+df.schematicPages = [{ id: 'p1', name: 'Audio' }, { id: 'p2', name: 'Test gear' }];
+df.audioWires = df.audioWires.filter(w => !(w.from === 'Tone' && w.to === 'Main'));
+const toneComp = df.components.find(c => c.id === 'Tone'), mainComp = df.components.find(c => c.id === 'Main');
+toneComp.ui = { ...(toneComp.ui || {}), page: 'p2', flags: { 'a:out:0': 'Test Tone' } };
+mainComp.ui = { ...(mainComp.ui || {}), flags: { 'a:in:7': 'test tone' } };
+const latchComp = df.components.find(c => c.id === 'Latch'), stageComp = df.components.find(c => c.id === 'Stage');
+latchComp.ui = { ...(latchComp.ui || {}), page: 'p2', flags: { 'c:out:out': 'Stage mute' } };
+stageComp.ui = { ...(stageComp.ui || {}), flags: { 'c:in:mute.2': 'Stage Mute' } };
+ok((await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(df) }).then(r => r.json())).ok, 'deploy a design whose tone reaches the mixer by flag, from another page');
+const dfLive = await fetch(`${base}/api/design`).then(r => r.json());
+ok(dfLive.audioWires.some(w => w.flag && w.from === 'Tone' && w.fromPin === 1 && w.to === 'Main' && w.toPin === 8), 'the Core turns the flag pair into an audio wire (names are not case sensitive)');
+ok(await waitFor(() => val('DanteOut.meter.1') > -50, 5000), 'the tone still reaches Dante out 1 through the flag');
+const latchWant = !val('Latch.out');
+wsSend({ t: 'set', addr: 'Latch.toggle', value: true });
+ok(await waitFor(() => !!val('Latch.out') === latchWant && !!val('Stage.mute.2') === latchWant), 'a control flag links Latch.out to Stage.mute.2 across pages');
+wsSend({ t: 'set', addr: 'Latch.toggle', value: true });
+const dup = structuredClone(df);
+dup.components.find(c => c.id === 'SpeechEQ').ui = { ...(dup.components.find(c => c.id === 'SpeechEQ').ui || {}), flags: { 'a:out:0': 'TEST TONE' } };
+await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(dup) });
+const dupLive = await fetch(`${base}/api/design`).then(r => r.json());
+ok(!dupLive.audioWires.some(w => w.flag && w.to === 'Main' && w.toPin === 8), 'two outputs with the same flag name connect nothing');
+const flagChk = await fetch(`${base}/api/check`).then(r => r.json());
+ok(flagChk.warnings.some(x => x.includes('Flag "TEST TONE"') && x.includes('unique')), 'Check Design reports the duplicate output flag');
+await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(design) }); // back to the demo
+ok(await waitFor(() => val('DanteOut.meter.1') > -50, 5000), 'back on the demo design, the tone flows by wire again');
 wsSend({ t: 'set', addr: 'MainLevel.mute', value: true });
 ok(await waitFor(() => val('DanteOut.meter.1') <= -59, 4000), 'muting the main level silences Dante out 1');
 wsSend({ t: 'set', addr: 'MainLevel.mute', value: false });
