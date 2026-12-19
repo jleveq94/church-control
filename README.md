@@ -14,6 +14,8 @@ Download **Church-Control-<version>-mac.dmg** from the [Releases page](https://g
 
 To build the app yourself on a Mac: `npm ci && mac/build-app.sh` (needs Xcode or the command-line tools); the .dmg and .zip land in `dist/`. Publishing a GitHub release builds them and attaches them to the release automatically (the **Mac app** workflow); you can also run that workflow by hand for an existing tag.
 
+**Release notes:** the same workflow fills in an empty release description from `release-notes/<tag>.md` (for example `release-notes/v1.3.3.md`), or from `release-notes/next.md` when there's no file for that tag. A first line `# Title` becomes the release title. The notes are read from `main`, and a description you wrote yourself is never replaced.
+
 ## Try it without a Mac mini: Emulate mode
 
 Double-click **Start Emulator.command** (Mac) or **Start Emulator (Windows).bat**. The first time, macOS may say it can't verify the developer: right-click the file → **Open** → **Open**. It checks for Node.js (and opens the download page if it's missing), sets itself up, and opens the designer in your browser. Close the Terminal window to stop it. You can also run `npm run emulate` from Terminal.
