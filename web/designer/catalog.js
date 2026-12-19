@@ -13,14 +13,40 @@ export const CAT = {
   core: { color: '#1b1f27', label: 'Core' },
   imported: { color: '#0b6e99', label: 'Imported block' },
 };
-export const LOGIC_LABELS = { flipflop: 'Flip-flop', delay: 'Delay timer', and: 'AND', or: 'OR', nand: 'NAND', nor: 'NOR', xor: 'XOR', xnor: 'NOT XOR', oneofn: '1 of N', not: 'NOT', startup: 'Startup trigger' };
+export const LOGIC_LABELS = { flipflop: 'Flip-flop', delay: 'Delay timer', and: 'AND', or: 'OR', nand: 'NAND', nor: 'NOR', xor: 'XOR', xnor: 'NOT XOR', oneofn: '1 of N', not: 'NOT', startup: 'Startup trigger', sequencer: 'Sequencer', when: 'When (schedule)' };
 // Gates with a variable number of inputs (Input Count).
 export const LOGIC_GATES = ['and', 'or', 'nand', 'nor', 'xor', 'xnor', 'oneofn'];
-const gatePins = n => [...Array.from({ length: n }, (_, i) => `in.${i + 1}`), 'out'];
-export const LOGIC_PINS = {
-  flipflop: ['toggle', 'set', 'reset', 'out'], delay: ['in', 'out'], not: ['in', 'out'], startup: ['out'],
-  ...Object.fromEntries(LOGIC_GATES.map(k => [k, gatePins])),
-};
+export const WHEN_DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+export const seqSteps = cfg => Math.max(1, Math.min(32, Math.round(Number(cfg?.steps)) || 4));
+const T = (name, extra = {}) => ({ name, label: name, type: 'trigger', mode: 'rw', ...extra });
+const B = (name, extra = {}) => ({ name, label: name, type: 'bool', mode: 'rw', ...extra });
+const F = (name, extra = {}) => ({ name, label: name, type: 'float', mode: 'rw', ...extra });
+// The controls of each logic kind, known before deploy: [{ name, label, type, mode }]
+export function logicControls(kind, cfg = {}) {
+  if (LOGIC_GATES.includes(kind)) return [...Array.from({ length: Math.max(2, Number(cfg.inputs) || 2) }, (_, i) => B(`in.${i + 1}`)), B('out', { mode: 'r' })];
+  switch (kind) {
+    case 'flipflop': return [T('toggle'), T('set'), T('reset'), B('out', { mode: 'r' })];
+    case 'delay': return [B('in'), B('out', { mode: 'r' })];
+    case 'not': return [B('in'), B('out', { mode: 'r' })];
+    case 'startup': return [T('out', { mode: 'r' })];
+    case 'sequencer': {
+      const n = seqSteps(cfg), out = [T('start', { label: 'Start' }), T('off', { label: 'Off (reverse)' }), T('stop', { label: 'Stop' }), B('loop')];
+      for (let i = 1; i <= n; i++) out.push(B(`out.${i}`, { mode: 'r', label: `Step ${i}` }));
+      out.push(B('running', { mode: 'r' }), { name: 'step', label: 'step', type: 'int', mode: 'r' }, T('done', { mode: 'r' }));
+      for (let i = 1; i <= n; i++) out.push(F(`delay.${i}`, { units: 's' }), F(`length.${i}`, { units: 's' }), B(`enable.${i}`));
+      return out;
+    }
+    case 'when': return [B('enable'), ...WHEN_DAYS.map(d => B(`day.${d}`)), { name: 'hour', label: 'hour', type: 'int', mode: 'rw' }, { name: 'minute', label: 'minute', type: 'int', mode: 'rw' },
+      F('duration', { units: 'min' }), B('active', { mode: 'r' }), T('start', { mode: 'r' }), T('end', { mode: 'r' }), { name: 'next', label: 'next', type: 'string', mode: 'r' }];
+  }
+  return [];
+}
+// Pins shown on the schematic by default (the rest can be added with + control pins).
+export function logicPins(kind, cfg = {}) {
+  if (kind === 'sequencer') return ['start', 'off', ...Array.from({ length: seqSteps(cfg) }, (_, i) => `out.${i + 1}`), 'running', 'done'];
+  if (kind === 'when') return ['enable', 'active', 'start', 'end'];
+  return logicControls(kind, cfg).map(c => c.name);
+}
 
 export function catOf(type) {
   if (type === 'dsp-input' || type === 'dsp-output') return 'dante';
@@ -59,11 +85,7 @@ export function controlsOf(design, live, id) {
     if (comp.type === 'tcp-device') out.push(...(cfg.commands || []).filter(c => c.name).map(c => ({ name: c.name, label: c.label || c.name, type: 'trigger', mode: 'rw' })));
     return out;
   }
-  if (comp.type === 'logic') {
-    const k = cfg.kind || 'flipflop', p = LOGIC_PINS[k];
-    const names = typeof p === 'function' ? p(Math.max(2, Number(cfg.inputs) || 2)) : p;
-    return names.map(n => ({ name: n, label: n, type: ['toggle', 'set', 'reset'].includes(n) || k === 'startup' ? 'trigger' : 'bool', mode: 'rw' }));
-  }
+  if (comp.type === 'logic') return logicControls(cfg.kind || 'flipflop', cfg);
   if (comp.type === 'snapshot-bank') {
     const out = [];
     for (let i = 1; i <= (Number(cfg.count) || 8); i++) out.push({ name: `load.${i}`, label: `Load ${i}`, type: 'trigger', mode: 'rw' }, { name: `save.${i}`, label: `Save ${i}`, type: 'trigger', mode: 'rw' });

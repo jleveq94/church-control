@@ -118,6 +118,8 @@ function lamp(B, name, label) {
 function logicPanel(comp, ctx) {
   const cfg = comp.config || {};
   const kind = cfg.kind || 'flipflop';
+  if (kind === 'sequencer') return sequencerPanel(comp, ctx);
+  if (kind === 'when') return whenPanel(comp, ctx);
   const n = Math.max(2, Number(cfg.inputs) || 2);
   const root = h('div', { class: 'dsp-ed' });
   const specs = specsOf(ctx);
@@ -158,6 +160,85 @@ function logicPanel(comp, ctx) {
     h('div', { class: 'logic-row' }, h('div', { class: 'logic-ins' }, ins), gateSymbol(kind, symIns), outLamp),
     extra.length ? h('div', { class: 'krow', style: { justifyContent: 'center' } }, extra) : null,
     h('div', { class: 'kn-label', style: { textAlign: 'left', marginTop: '8px', whiteSpace: 'normal' } }, blurb))));
+  return root;
+}
+
+// Number specs from the design's own list carry no range: give them one.
+function ranged(specs, name, spec) {
+  const cur = specs.get(name);
+  specs.set(name, { ...spec, ...(cur || {}), min: cur?.min ?? spec.min, max: cur?.max ?? spec.max, units: cur?.units ?? spec.units, decimals: cur?.decimals ?? spec.decimals });
+}
+
+// ---------- Sequencer: steps that turn on one after another ----------
+function sequencerPanel(comp, ctx) {
+  const cfg = comp.config || {};
+  const n = clamp(Number(cfg.steps) || 4, 1, 32);
+  const gap = Number(cfg.stepDelay ?? 2);
+  const root = h('div', { class: 'dsp-ed' });
+  const specs = specsOf(ctx);
+  for (let i = 1; i <= n; i++) {
+    ranged(specs, `delay.${i}`, { type: 'float', min: 0, max: 600, units: 's', def: i === 1 ? 0 : gap, decimals: 1 });
+    ranged(specs, `length.${i}`, { type: 'float', min: 0, max: 600, units: 's', def: 0, decimals: 1 });
+    if (!specs.has(`enable.${i}`)) specs.set(`enable.${i}`, { type: 'bool', def: true });
+    if (!specs.has(`out.${i}`)) specs.set(`out.${i}`, { type: 'bool', def: false, mode: 'r' });
+  }
+  for (const k of ['running', 'loop']) if (!specs.has(k)) specs.set(k, { type: 'bool', def: k === 'loop' ? !!Number(cfg.loop) : false });
+  if (!specs.has('step')) specs.set('step', { type: 'int', min: 0, max: n, def: 0, decimals: 0, mode: 'r' });
+  const B = new Binder({ ...ctx, comp, specs }, root);
+  const btn = (name, label, title) => h('button', { class: 'gc-big small', title, onclick: () => fire(ctx, comp, name) }, label);
+  const status = h('div', { class: 'lcd' });
+  B.redrawOn(['running', 'step'], () => { const r = B.get('running'), s = Number(B.get('step')) || 0; status.textContent = r ? `Running: step ${s || 1} of ${n}` : s ? `Stopped at step ${s}` : 'Idle'; });
+  const steps = h('div', { class: 'seq-steps' });
+  for (let i = 1; i <= n; i++) {
+    const l = h('div', { class: 'lamp' });
+    B.watch(`out.${i}`, v => l.classList.toggle('on', !!v));
+    const tile = h('div', { class: 'seq-step' },
+      h('div', { class: 'seq-head' }, l, h('b', {}, `Step ${i}`), sw(B, `enable.${i}`, 'Use', { color: '#d29922' })),
+      h('div', { class: 'krow' }, knob(B, `delay.${i}`, i === 1 ? 'Wait' : 'After prev.', '#d29922'), knob(B, `length.${i}`, 'On for', '#d29922')));
+    B.watch(`enable.${i}`, v => tile.classList.toggle('off', v === false));
+    steps.append(tile);
+  }
+  root.append(h('div', { class: 'ed-grid one' }, section('Sequencer', '#d29922',
+    h('div', { class: 'krow', style: { alignItems: 'center', gap: '10px' } },
+      btn('start', '▶ Start', 'Turn the steps on one after another'),
+      btn('off', '◀ Off', 'Turn the steps off in reverse order'),
+      btn('stop', '■ Stop', 'Stop where it is: outputs keep their state'),
+      sw(B, 'loop', 'Loop', { color: '#d29922' }), lamp(B, 'running', 'Running'), status),
+    steps,
+    h('div', { class: 'kn-label', style: { textAlign: 'left', marginTop: '8px', whiteSpace: 'normal' } },
+      'Start turns step 1 on after its wait, then each step after the one before. "On for" 0 keeps a step on until Off; Off turns them off in reverse with the same gaps. Use it for amp racks, projector power or anything that must come on in order.'))));
+  return root;
+}
+
+// ---------- When: a weekly schedule ----------
+const DAY_NAMES = { sun: 'Sun', mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat' };
+function whenPanel(comp, ctx) {
+  const cfg = comp.config || {};
+  const root = h('div', { class: 'dsp-ed' });
+  const specs = specsOf(ctx);
+  ranged(specs, 'hour', { type: 'int', min: 0, max: 23, def: Number(cfg.hour ?? 9), decimals: 0 });
+  ranged(specs, 'minute', { type: 'int', min: 0, max: 59, def: Number(cfg.minute ?? 0), decimals: 0 });
+  ranged(specs, 'duration', { type: 'float', min: 0, max: 1440, units: 'min', def: Number(cfg.duration ?? 60), decimals: 0 });
+  for (const d of Object.keys(DAY_NAMES)) if (!specs.has(`day.${d}`)) specs.set(`day.${d}`, { type: 'bool', def: Array.isArray(cfg.days) ? cfg.days.includes(d) : true });
+  for (const k of ['enable', 'active']) if (!specs.has(k)) specs.set(k, { type: 'bool', def: k === 'enable' });
+  if (!specs.has('next')) specs.set('next', { type: 'string', def: '', mode: 'r' });
+  const B = new Binder({ ...ctx, comp, specs }, root);
+  const next = h('div', { class: 'lcd' });
+  B.watch('next', v => { next.textContent = v || '—'; });
+  const time = h('div', { class: 'lcd' });
+  B.redrawOn(['hour', 'minute', 'duration'], () => {
+    const hh = Number(B.get('hour')) || 0, mm = Number(B.get('minute')) || 0, dur = Number(B.get('duration')) || 0;
+    const end = (hh * 60 + mm + dur) % 1440, p = x => String(x).padStart(2, '0');
+    time.textContent = `${p(hh)}:${p(mm)} → ${p(Math.floor(end / 60))}:${p(Math.round(end % 60))}`;
+  });
+  const days = h('div', { class: 'when-days' }, Object.entries(DAY_NAMES).map(([d, label]) => sw(B, `day.${d}`, label, { color: '#d29922' })));
+  root.append(h('div', { class: 'ed-grid one' }, section('When (schedule)', '#d29922',
+    h('div', { class: 'krow', style: { alignItems: 'center', gap: '12px' } }, sw(B, 'enable', 'Enabled', { color: '#3fb950', cls: 'big' }), lamp(B, 'active', 'Active now'),
+      h('div', { class: 'kcol' }, h('div', { class: 'kn-label' }, 'Next start'), next)),
+    days,
+    h('div', { class: 'krow', style: { alignItems: 'center' } }, knob(B, 'hour', 'Hour', '#d29922'), knob(B, 'minute', 'Minute', '#d29922'), knob(B, 'duration', 'Lasts', '#d29922'), time),
+    h('div', { class: 'kn-label', style: { textAlign: 'left', marginTop: '8px', whiteSpace: 'normal' } },
+      'Active is on from the start time for as long as it lasts, on each ticked day; Start and End pulse at the edges. Times are the Core\'s clock. Wire Active to a mute, a snapshot or a Sequencer.'))));
   return root;
 }
 

@@ -525,10 +525,13 @@ function configEditor(c) {
     box.append(h('div', { class: 'note' }, 'Panel snapshot buttons: tap loads, hold 2 seconds saves (if allowed). Colors: grey empty, slate saved, blue loaded, amber changed since loading.'));
   }
   if (c.type === 'logic') {
-    box.append(h('div', { class: 'row' }, field('Kind', select(cfg, 'kind', [['flipflop', 'Flip-flop (toggle / set / reset)'], ['delay', 'Delay'], ['and', 'AND'], ['or', 'OR'], ['nand', 'NAND'], ['nor', 'NOR'], ['xor', 'XOR'], ['xnor', 'NOT XOR'], ['oneofn', '1 of N'], ['not', 'NOT'], ['startup', 'Startup trigger']], () => render()))));
+    box.append(h('div', { class: 'row' }, field('Kind', select(cfg, 'kind', [['flipflop', 'Flip-flop (toggle / set / reset)'], ['delay', 'Delay'], ['and', 'AND'], ['or', 'OR'], ['nand', 'NAND'], ['nor', 'NOR'], ['xor', 'XOR'], ['xnor', 'NOT XOR'], ['oneofn', '1 of N'], ['not', 'NOT'], ['startup', 'Startup trigger'], ['sequencer', 'Sequencer (steps in order)'], ['when', 'When (weekly schedule)']], () => render()))));
     if (['and', 'or', 'nand', 'nor', 'xor', 'xnor', 'oneofn'].includes(cfg.kind)) box.append(field('Inputs', text(cfg, 'inputs', { type: 'number', min: 2, max: 64 })));
     if (cfg.kind === 'delay') box.append(h('div', { class: 'row' }, field('On delay (s)', text(cfg, 'onDelay', { type: 'number' })), field('Off delay (s)', text(cfg, 'offDelay', { type: 'number' }))));
     if (cfg.kind === 'startup') box.append(field('Fire this many seconds after boot', text(cfg, 'delay', { type: 'number' })));
+    if (cfg.kind === 'sequencer') box.append(h('div', { class: 'row' }, field('Steps', text(cfg, 'steps', { type: 'number', min: 1, max: 32 })), field('Seconds between steps', text(cfg, 'stepDelay', { type: 'number', min: 0 }))));
+    if (cfg.kind === 'when') box.append(h('div', { class: 'row' }, field('Hour (0–23)', text(cfg, 'hour', { type: 'number', min: 0, max: 23 })), field('Minute', text(cfg, 'minute', { type: 'number', min: 0, max: 59 })), field('Lasts (min)', text(cfg, 'duration', { type: 'number', min: 0 }))),
+      h('div', { class: 'note' }, 'Tick the days in its control panel (double-click it on the schematic) or wire its day pins.'));
   }
   return box;
 }

@@ -45,6 +45,11 @@ export const DSP_KINDS = {
   delay: { label: 'Delay', prefix: 'Delay', description: 'Delay for aligning fills and delay speakers.', config: [{ key: 'channels', label: 'Channels', def: 1, min: 1, max: 64 }, { key: 'maxDelay', label: 'Longest delay (ms)', def: 500, min: 1, max: 10000 }] },
   meter: { label: 'Meter', prefix: 'Meter', description: 'RMS and peak meters to put on panels.', config: [{ key: 'channels', label: 'Channels', def: 2, min: 1, max: 64 }] },
   siggen: { label: 'Signal generator', prefix: 'Tone', description: 'Sine, white or pink noise for checking lines and tuning. Starts muted.', config: [] },
+  vad: {
+    label: 'Voice detector', prefix: 'Voice',
+    description: 'Tells speech from music, noise and tones. Its Voice output turns on while someone is talking: wire it to ducking, a "speaking" lamp, camera presets or logic. Can also pass the audio through only while there is speech.',
+    config: [{ key: 'voiceOutput', label: 'Voice output', def: 0, min: 0, max: 1, hint: '1 = add an audio output that passes the input only while there is speech' }],
+  },
   automix: {
     label: 'Gain-sharing automixer', prefix: 'Automix',
     description: 'For pulpit, lectern and panel mics: the mic being spoken into stays up, the others come down, and the total stays constant. Outputs 1–N are direct outs, the last output is the mix.',
@@ -92,6 +97,7 @@ function basePins(kind, cfg = {}) {
     case 'meter': return { ins: list(ch, 'In'), outs: [] };
     case 'siggen': return { ins: [], outs: ['Out'] };
     case 'automix': return { ins: list(ch, 'Mic'), outs: [...list(ch, 'Direct'), 'Mix'] };
+    case 'vad': return { ins: ['In'], outs: c.voiceOutput ? ['Voice'] : [] };
     default: return { ins: list(ch, 'In'), outs: list(ch, 'Out') };
   }
 }
@@ -99,7 +105,7 @@ function basePins(kind, cfg = {}) {
 // What the engine needs to build the block.
 export function dspGraphBlock(id, kind, cfg = {}) {
   const c = dspConfig(kind, cfg);
-  const extra = kind === 'mixer' || kind === 'router' ? c.outputs : kind === 'peq' ? c.bands : kind === 'delay' ? c.maxDelay : 0;
+  const extra = kind === 'mixer' || kind === 'router' ? c.outputs : kind === 'peq' ? c.bands : kind === 'delay' ? c.maxDelay : kind === 'vad' ? c.voiceOutput : 0;
   return { id, kind, channels: c.channels || 1, extra, first: c.first || 1 };
 }
 
@@ -217,6 +223,15 @@ export function dspControls(kind, cfg = {}) {
       add('frequency', { type: 'float', min: 20, max: 20000, units: 'Hz', def: 1000, decimals: 0, taper: 'log' });
       add('level', { type: 'float', min: -60, max: 0, units: 'dB', def: -20, decimals: 1 });
       add('mute', { type: 'bool', def: true });
+      break;
+    case 'vad':
+      add('threshold', { type: 'float', min: 0, max: 100, units: '%', def: 50, decimals: 0, label: 'Threshold' });
+      add('hold', { type: 'float', min: 0, max: 5000, units: 'ms', def: 400, decimals: 0, label: 'Hold' });
+      add('min_level', { type: 'float', min: -100, max: 0, units: 'dB', def: -60, decimals: 1, label: 'Minimum level' });
+      if (c.voiceOutput) add('lookahead', { type: 'float', min: 0, max: 500, units: 'ms', def: 50, decimals: 0, label: 'Look-ahead' });
+      add('voice', { type: 'bool', mode: 'r', def: false, onText: 'Speech', offText: 'Quiet', label: 'Voice' });
+      add('confidence', { type: 'float', min: 0, max: 100, units: '%', mode: 'r', def: 0, decimals: 0, label: 'Confidence' });
+      add('noise_floor', { type: 'float', min: -100, max: 0, units: 'dB', mode: 'r', def: -100, decimals: 1, label: 'Noise floor' });
       break;
     case 'automix':
       each(ch, i => { add(`channel.${i}.gain`, FADER); add(`channel.${i}.mute`, BOOL); add(`channel.${i}.gr`, { type: 'float', min: 0, max: 60, units: 'dB', mode: 'r', def: 0, decimals: 1, label: `Mic ${i} reduction` }); });

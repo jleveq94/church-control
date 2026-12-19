@@ -168,6 +168,13 @@
   .mt-peak { position: absolute; left: 0; right: 0; height: 2px; background: #e6e8ec; }
   .gr { position: relative; width: 12px; background: #0d1117; border: 1px solid #2b3038; border-radius: 3px; overflow: hidden; }
   .gr-fill { position: absolute; left: 0; right: 0; top: 0; background: #f0883e; transition: height .06s linear; }
+  .vad-top { display: flex; gap: 16px; align-items: center; margin: 4px 0 12px; }
+  .vad-lamp { width: 120px; height: 64px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font: 700 16px/1 system-ui; letter-spacing: .08em; background: #1d2127; color: #6e7681; border: 1px solid #30363d; transition: background .08s, color .08s, box-shadow .08s; }
+  .vad-lamp.on { background: #238636; color: #fff; border-color: #3fb950; box-shadow: 0 0 16px #3fb95088; }
+  .vad-side { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 200px; }
+  .vad-conf { position: relative; height: 16px; border-radius: 8px; background: #1d2127; border: 1px solid #30363d; overflow: hidden; }
+  .vad-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: linear-gradient(90deg, #2ea043, #3fb950); transition: width .08s linear; }
+  .vad-mark { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #f0883e; left: 50%; }
   .led-wrap { display: inline-flex; align-items: center; gap: 5px; color: #8b949e; font-size: 11px; }
   .led { width: 10px; height: 10px; border-radius: 50%; background: #2b3038; display: inline-block; }
   .fd { display: flex; flex-direction: column; align-items: center; gap: 6px; }
@@ -273,6 +280,13 @@
   .warn-line { color: #e3b341; font-size: 11.5px; }
   /* Logic */
   .logic-row { display: flex; align-items: center; gap: 6px; justify-content: center; }
+  .seq-steps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 10px; }
+  .seq-step { border: 1px solid #30363d; border-radius: 8px; padding: 6px; background: #0d1117; }
+  .seq-step.off { opacity: .45; }
+  .seq-head { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+  .seq-head .lamp { width: 12px; height: 12px; }
+  .seq-head b { flex: 1; }
+  .when-days { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
   .lc-table { width: 100%; }
   .lc-row.sel td { background: color-mix(in srgb, var(--accent, #2f81f7) 14%, transparent); }
   .lc-row td { vertical-align: middle; cursor: default; }

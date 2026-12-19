@@ -6,7 +6,7 @@
 import { DSP_KINDS, dspPins, dspConfig } from '/shared/dsp-schema.js';
 import { blockPanel } from './block-panels.js';
 import { renderProperties, dialog } from './properties.js';
-import { CAT, LOGIC_LABELS, catOf, controlsOf, prettyName, typeWord } from './catalog.js';
+import { CAT, LOGIC_LABELS, catOf, controlsOf, logicPins, prettyName, typeWord } from './catalog.js';
 import { openPicker, closePicker } from './picker.js';
 import { flagKey, parseFlagKey, flagReport, setFlag, sequenceNames, freeSourceName, allFlags, norm } from '/shared/flags.js';
 
@@ -43,7 +43,7 @@ function library() {
       { name: 'Dante I/O', items: dsp(['input', 'output']) },
       { name: 'Mixing & routing', items: dsp(['channel', 'mixer', 'router', 'gain', 'automix']) },
       { name: 'EQ & dynamics', items: dsp(['peq', 'comp', 'gate', 'limiter']) },
-      { name: 'Delay & utilities', items: dsp(['delay', 'meter', 'siggen']) },
+      { name: 'Delay & utilities', items: dsp(['delay', 'meter', 'siggen', 'vad']) },
     ] },
     { name: 'Control', items: [
       { type: 'custom', label: 'Custom controls', desc: 'Your own buttons, faders and values: virtual devices and panel-only state.' },
@@ -320,7 +320,7 @@ function allNodes() {
     // control pins: chosen ones + any used by a control wire (+ defaults for logic)
     const ui = n.obj.ui ||= {};
     let chosen = ui.pins;
-    if (!chosen && n.type === 'logic') chosen = controlNames(n);
+    if (!chosen && n.type === 'logic') chosen = logicPins(n.obj.config?.kind || 'flipflop', n.obj.config);
     const used = new Set(chosen || []);
     for (const w of d.wires) {
       if (w.from?.startsWith(n.id + '.')) used.add(w.from.slice(n.id.length + 1));

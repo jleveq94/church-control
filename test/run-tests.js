@@ -175,6 +175,39 @@ ok(held > -20 && held < 12, `holding continuous Increase ramps the gain (−30 �
 await new Promise(r => setTimeout(r, 300));
 ok(val('Fine.gain') === held, 'letting go stops the ramp');
 
+console.log('Sequencer and When blocks');
+{
+  const { whenWindows } = await import('../server/drivers/logic.js');
+  const sun9 = new Date(2026, 11, 20, 9, 30); // a Sunday, 09:30
+  const w = whenWindows(sun9, { days: [true, false, false, false, false, false, false], hour: 9, minute: 0, duration: 60 });
+  ok(w.some(x => x.start <= sun9 && sun9 < x.end) && w.every(x => x.start.getDay() === 0), 'When windows: Sunday 09:00 for an hour covers 09:30, and only Sundays are listed');
+  const late = whenWindows(new Date(2026, 11, 21, 0, 30), { days: [true, false, false, false, false, false, false], hour: 23, minute: 0, duration: 120 });
+  ok(late.some(x => x.start <= new Date(2026, 11, 21, 0, 30) && new Date(2026, 11, 21, 0, 30) < x.end), 'a window that runs past midnight is still active the next morning');
+  const now = new Date();
+  const d3 = structuredClone(design);
+  d3.components.push(
+    { id: 'Seq', type: 'logic', config: { kind: 'sequencer', steps: 3, stepDelay: 0.3 } },
+    { id: 'Sched', type: 'logic', config: { kind: 'when', hour: now.getHours(), minute: now.getMinutes(), duration: 5 } },
+    { id: 'Never', type: 'logic', config: { kind: 'when', days: [], hour: 3, minute: 0, duration: 5 } });
+  ok((await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(d3) }).then(r => r.json())).ok, 'deploy a design with a sequencer and two When blocks');
+  const seqMeta = (await fetch(`${base}/api/live`).then(r => r.json())).find(c => c.id === 'Seq').controls.map(k => k.name);
+  ok(['start', 'off', 'stop', 'loop', 'out.1', 'out.3', 'delay.2', 'length.3', 'enable.2', 'running', 'done'].every(n => seqMeta.includes(n)), 'the sequencer has start / off / stop, loop and per-step outputs, delays, lengths and enables');
+  wsSend({ t: 'set', addr: 'Seq.start', value: true });
+  ok(await waitFor(() => val('Seq.out.1') === true && val('Seq.out.3') !== true, 1000), 'Start turns step 1 on first');
+  ok(await waitFor(() => val('Seq.out.2') === true && val('Seq.out.3') === true && val('Seq.out.1') === true, 3000), 'then steps 2 and 3 follow, each after its delay');
+  ok(await waitFor(() => val('Seq.running') === false, 2000), 'running goes off at the end');
+  wsSend({ t: 'set', addr: 'Seq.off', value: true });
+  ok(await waitFor(() => val('Seq.out.3') === false && val('Seq.out.1') === true, 1000), 'Off turns the last step off first');
+  ok(await waitFor(() => val('Seq.out.1') === false && val('Seq.out.2') === false, 3000), 'and step 1 last');
+  wsSend({ t: 'set', addr: 'Seq.enable.2', value: false });
+  wsSend({ t: 'set', addr: 'Seq.start', value: true });
+  ok(await waitFor(() => val('Seq.out.3') === true, 3000) && val('Seq.out.2') !== true, 'a step that is not enabled is skipped');
+  ok(await waitFor(() => val('Sched.active') === true, 3000), `When is active inside its window (next: ${val('Sched.next')})`);
+  ok(val('Never.active') !== true && /Never/.test(val('Never.next') || ''), `When with no days ticked never runs ("${val('Never.next')}")`);
+  wsSend({ t: 'set', addr: 'Sched.enable', value: false });
+  ok(await waitFor(() => val('Sched.active') === false && val('Sched.next') === 'Off', 3000), 'turning When off ends the window and shows "Off"');
+}
+
 console.log('Q-SYS bridge driver (pointed at this core\'s own QRC API) + TCP device driver');
 const device = await fakeDevice(DEVICE);
 const d2 = structuredClone(design);
@@ -464,6 +497,17 @@ console.log('Emulate mode (no Mac mini, Dante or devices)');
   ok(await waitFor(() => Math.abs(ev['DanteIn.meter.8'] + 12) < 0.6, 4000), `switching Dante in 8 to a -12 dB tone shows on its meter (${ev['DanteIn.meter.8']} dB)`);
   const est2 = await fetch(`${eb}/api/emulator`).then(r => r.json());
   ok(est2.sources.find(x => x.ch === 8).type === 7 && JSON.parse(fs.readFileSync(path.join(EDATA, 'emulator.json'), 'utf8')).sources.some(x => x.ch === 8 && x.type === 7), 'the choice is saved for next time');
+  const withVad = structuredClone(des);
+  withVad.components.push({ id: 'Voice', type: 'dsp-vad', config: {} }, { id: 'VoiceNoise', type: 'dsp-vad', config: { voiceOutput: 1 } });
+  withVad.audioWires.push({ from: 'DanteIn', fromPin: 6, to: 'Voice', toPin: 1 }, { from: 'DanteIn', fromPin: 5, to: 'VoiceNoise', toPin: 1 });
+  const vr = await fetch(`${eb}/api/design`, { method: 'PUT', body: JSON.stringify(withVad) }).then(r => r.json());
+  ok(vr.ok, `deploy a voice detector on Dante in 6 and one on Dante in 5${vr.ok ? '' : ': ' + JSON.stringify(vr.errors)}`);
+  await fetch(`${eb}/api/emulator`, { method: 'PUT', body: JSON.stringify({ sources: [{ ch: 6, type: 2, level: -18 }, { ch: 5, type: 6, level: -18 }] }) });
+  ok(await waitFor(() => ev['Voice.voice'] === true, 10000), `the voice detector hears a talker (confidence ${ev['Voice.confidence']?.toFixed?.(0)} %)`);
+  await waitFor(() => ev['VoiceNoise.voice'] === false, 6000); // it may have heard Talker 3, there before the pink noise
+  let noiseVoice = false;
+  for (let i = 0; i < 25; i++) { await sleep(200); if (ev['VoiceNoise.voice'] === true) noiseVoice = true; }
+  ok(!noiseVoice, `pink noise is not taken for speech (confidence ${ev['VoiceNoise.confidence']?.toFixed?.(0)} %, floor ${ev['VoiceNoise.noise_floor']?.toFixed?.(0)} dB)`);
   eset('Power.sequence.on', true);
   ok(await waitFor(() => ev['Power.relay.1'] === true && ev['Power.relay.2'] === true && ev['Power.sequence.state'] === 'On', 6000), 'System ON sequences the simulated Global Caché relays');
   eset('Rack.outlet.5', true);
