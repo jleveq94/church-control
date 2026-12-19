@@ -14,6 +14,7 @@ import { AudioHost } from './audio-host.js';
 import { BlockRegistry } from './blocks/registry.js';
 import { Emulator, DEFAULT_SOURCES, SOURCE_NAMES } from './emulator.js';
 import { advertise, localHostName, ipv4Addresses } from './discovery.js';
+import { buildCh5z, sendToPanel } from './crestron.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Emulate mode (npm run emulate): no Mac mini, Dante or devices needed. Uses its own data folder.
@@ -224,12 +225,53 @@ async function api(req, res, p, url) {
     if (!panel) return sendJson(res, 404, { error: station ? `Station "${station}" has no panel` : 'Panel not found' });
     return sendJson(res, 200, { rev: runtime.rev, station: st ? { id: st.id, name: st.name, pin: st.pin ? true : false, idleSeconds: st.idleSeconds || 0, idlePage: st.idlePage || '' } : null, panel });
   }
+  // Crestron TSW panels: a CH5 shell project per station (download it, or send it to the panel).
+  if (p === '/api/crestron/addresses') return sendJson(res, 200, { addresses: coreAddresses(), suggested: coreAddresses()[0] });
+  if (p === '/api/crestron/ch5z' && m === 'GET') {
+    const st = (runtime.design.stations || []).find(x => x.id === url.searchParams.get('station'));
+    if (!st) return sendJson(res, 404, { error: 'No such station (save to the Core first?)' });
+    const core = cleanCoreUrl(url.searchParams.get('core')) || coreAddresses()[0];
+    const pkg = buildCh5z({ coreUrl: core, station: st.id, stationName: st.name });
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${pkg.file}"`, 'Content-Length': pkg.data.length });
+    return res.end(pkg.data);
+  }
+  if (p === '/api/crestron/send' && m === 'POST') {
+    const body = await readBody(req);
+    const st = (runtime.design.stations || []).find(x => x.id === body.station);
+    if (!st) return sendJson(res, 404, { ok: false, error: 'No such station (save to the Core first?)' });
+    const host = String(body.host || '').trim();
+    if (!/^[A-Za-z0-9.:-]+$/.test(host)) return sendJson(res, 400, { ok: false, error: 'Type the panel\'s IP address or host name.' });
+    const core = cleanCoreUrl(body.core) || coreAddresses()[0];
+    const pkg = buildCh5z({ coreUrl: core, station: st.id, stationName: st.name });
+    try {
+      const r = await sendToPanel({ host, port: Number(body.port) || 22, username: String(body.username || 'admin'), password: String(body.password || ''), file: pkg.file, data: pkg.data });
+      log(`Crestron: sent ${pkg.file} to ${host} (station ${st.id}, Core ${core})`);
+      return sendJson(res, 200, { ...r, file: pkg.file, core });
+    } catch (e) {
+      log(`Crestron: sending to ${host} failed: ${e.message}`);
+      return sendJson(res, 200, { ok: false, error: e.message });
+    }
+  }
   if (p === '/api/station-pin' && m === 'POST') {
     const body = await readBody(req);
     const st = (runtime.design.stations || []).find(s => s.id === body.station);
     return sendJson(res, 200, { ok: !!st && (!st.pin || String(st.pin) === String(body.pin)) });
   }
   sendJson(res, 404, { error: 'Unknown API' });
+}
+
+// How a panel on the control network reaches this Core: the host name from Settings, the control port
+// (NIC 1) address, then this Mac's other addresses and its .local name.
+function coreAddresses() {
+  const port = config.control.httpPort, b = config.control.bindAddress;
+  const hosts = [config.control.hostname, b && !['0.0.0.0', '::', '127.0.0.1'].includes(b) ? b : null, ...ipv4Addresses().map(a => a.address).filter(a => !a.startsWith('169.254.')), localHostName()];
+  return [...new Set(hosts.filter(Boolean))].map(h => `http://${h}:${port}`);
+}
+function cleanCoreUrl(u) {
+  u = String(u || '').trim().replace(/\/+$/, '');
+  if (!u) return '';
+  if (!/^https?:\/\//.test(u)) u = `http://${u}`;
+  try { const x = new URL(u); if (!x.port && x.protocol === 'http:') x.port = String(config.control.httpPort); return `${x.protocol}//${x.host}`; } catch { return ''; }
 }
 
 function coreName() { return config.core?.name || localHostName().replace(/\.local$/, '').replace(/-/g, ' '); }

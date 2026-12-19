@@ -1,5 +1,5 @@
 /* Panel element styles, shared by touch panels and the designer canvas. */
-.cc-page { position: absolute; inset: 0; overflow: hidden; }
+.cc-page { position: absolute; top: 0; right: 0; bottom: 0; left: 0; overflow: hidden; }
 .cc-el {
   position: absolute; box-sizing: border-box; display: flex; align-items: center; justify-content: center;
   text-align: center; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -16,7 +16,7 @@
 .cc-meter .cc-fill { position: absolute; left: 0; bottom: 0; }
 .cc-meter.vertical .cc-fill { width: 100%; height: 0; }
 .cc-meter.horizontal .cc-fill { height: 100%; width: 0; top: 0; }
-.cc-fader { flex-direction: column; gap: 6px; padding: 4px; background: rgba(255,255,255,.04); }
+.cc-fader { flex-direction: column; padding: 4px; background: rgba(255,255,255,.04); }
 .cc-fader.horizontal { flex-direction: row; }
 .cc-fader .cc-track { position: relative; flex: 1; width: 22px; margin: 14px 0; background: #14171d; border-radius: 11px; cursor: pointer; }
 .cc-fader.horizontal .cc-track { height: 22px; width: auto; margin: 0 14px; }
@@ -26,3 +26,6 @@
 .cc-fader.horizontal .cc-thumb { top: 50%; left: 0; width: 28px; height: 44px; margin: -22px 0 0 0; }
 .cc-fader .cc-readout { min-width: 64px; font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; opacity: .85; white-space: nowrap; }
 .cc-fader .cc-caption { font-size: 13px; opacity: .9; }
+
+/* no flex gap on older panel browsers (Crestron TSW): space fader parts with margins */
+.cc-fader > * + * { margin-top: 6px; }

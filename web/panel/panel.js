@@ -15,16 +15,22 @@ const values = {};          // addr -> payload
 let nodes = [];             // rendered element nodes on the current page
 let idleTimer = null, touchTimer = null;
 
+// Inside the Crestron CH5 shell (an iframe on a TSW panel): tell the shell this page is up and still
+// connected, so it can show "Connecting…" or reload us if the Core went away while we weren't looking.
+let connected = false;
+function tellShell(state) { if (window.parent !== window) { try { window.parent.postMessage({ cc: 'panel', state, station: stationId }, '*'); } catch (e) {} } }
+setInterval(() => tellShell(connected ? 'alive' : 'offline'), 10000);
+
 function showOverlay(text, sub = '') { ovtext.textContent = text; ovsub.textContent = sub; overlay.style.display = 'flex'; }
 function hideOverlay() { overlay.style.display = 'none'; }
 
 const live = new Live({
   hello: { station: stationId },
-  onStatus: ok => { if (ok) { if (panel) hideOverlay(); } else showOverlay('Reconnecting…', 'Lost connection to the control system. This screen will recover on its own.'); },
+  onStatus: ok => { connected = ok; tellShell(ok ? 'alive' : 'offline'); if (ok) { if (panel) hideOverlay(); } else showOverlay('Reconnecting…', 'Lost connection to the control system. This screen will recover on its own.'); },
   onVals: vals => {
     for (const [a, pl] of Object.entries(vals)) {
       values[a] = pl;
-      if (stationId && a === `${stationId}.page` && pl.v && pl.v !== pageName && panel?.pages.some(p => p.name === pl.v)) showPage(pl.v, false);
+      if (stationId && a === `${stationId}.page` && pl.v && pl.v !== pageName && panel && panel.pages.some(p => p.name === pl.v)) showPage(pl.v, false);
     }
     for (const n of nodes) for (const a of n.cc_addrs) if (a in vals) n.cc_update(a, vals[a]);
   },
@@ -47,14 +53,14 @@ async function load() {
     return;
   }
   panel = data.panel; station = data.station; rev = data.rev;
-  document.title = station?.name || panel.name;
+  document.title = (station && station.name) || panel.name;
   document.body.style.background = panel.background || '#0d0f13';
   stage.style.width = `${panel.width}px`;
   stage.style.height = `${panel.height}px`;
   stage.style.background = panel.background || '#0d0f13';
   fit();
-  if (station?.pin && !unlocked) return askPin();
-  const start = panel.pages.find(p => p.name === pageName) ? pageName : (values[`${stationId}.page`]?.v && panel.pages.some(p => p.name === values[`${stationId}.page`].v) ? values[`${stationId}.page`].v : panel.pages[0]?.name);
+  if (station && station.pin && !unlocked) return askPin();
+  const start = panel.pages.find(p => p.name === pageName) ? pageName : (values[`${stationId}.page`] && values[`${stationId}.page`].v && panel.pages.some(p => p.name === values[`${stationId}.page`].v) ? values[`${stationId}.page`].v : (panel.pages[0] && panel.pages[0].name));
   showPage(start, true);
   hideOverlay();
 }
@@ -104,7 +110,7 @@ function touched() {
   clearTimeout(touchTimer);
   touchTimer = setTimeout(() => live.send({ t: 'touch', active: false }), 2000);
   clearTimeout(idleTimer);
-  if (station?.idleSeconds > 0 && station.idlePage) {
+  if (station && station.idleSeconds > 0 && station.idlePage) {
     idleTimer = setTimeout(() => { if (pageName !== station.idlePage) showPage(station.idlePage, true); }, station.idleSeconds * 1000);
   }
 }

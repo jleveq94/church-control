@@ -205,6 +205,72 @@ console.log('Editing the Core from other computers');
   ok((await save('', cur)).status === 200, 'a save without a base version (scripts, older designers) still works');
 }
 
+console.log('Crestron TSW panels (CH5 shell)');
+{
+  const ssh2mod = await import('ssh2'); const { Server: SshServer, utils: sshUtils } = ssh2mod.default || ssh2mod;
+  const cryptoMod = await import('node:crypto');
+  const zlibMod = await import('node:zlib');
+  // read a zip: name -> Buffer
+  const unzip = buf => {
+    const out = {}; let e = buf.length - 22;
+    while (buf.readUInt32LE(e) !== 0x06054b50) e--;
+    let off = buf.readUInt32LE(e + 16);
+    for (let i = 0; i < buf.readUInt16LE(e + 10); i++) {
+      const method = buf.readUInt16LE(off + 10), csize = buf.readUInt32LE(off + 20), nlen = buf.readUInt16LE(off + 28), xlen = buf.readUInt16LE(off + 30), clen = buf.readUInt16LE(off + 32), loc = buf.readUInt32LE(off + 42);
+      const name = buf.toString('utf8', off + 46, off + 46 + nlen);
+      const start = loc + 30 + buf.readUInt16LE(loc + 26) + buf.readUInt16LE(loc + 28);
+      const body = buf.subarray(start, start + csize);
+      out[name] = method === 8 ? zlibMod.inflateRawSync(body) : Buffer.from(body);
+      off += 46 + nlen + xlen + clen;
+    }
+    return out;
+  };
+  const dz = structuredClone(design);
+  dz.stations = [{ id: 'Booth', name: 'Sound booth', panelId: dz.panels[0].id }];
+  ok((await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(dz) }).then(r => r.json())).ok, 'deploy a design with a Booth station');
+  const addrs = await fetch(`${base}/api/crestron/addresses`).then(r => r.json());
+  ok(addrs.addresses.length > 0 && addrs.addresses.every(a => /^http:\/\/[^/]+:\d+$/.test(a)), `the Core suggests addresses panels can reach it on (${addrs.addresses.join(', ')})`);
+  const r = await fetch(`${base}/api/crestron/ch5z?station=Booth&core=192.168.51.20`);
+  const buf = Buffer.from(await r.arrayBuffer());
+  ok(r.status === 200 && /filename="ChurchControl-Booth\.ch5z"/.test(r.headers.get('content-disposition')), 'download ChurchControl-Booth.ch5z for the station');
+  const outer = unzip(buf), inner = outer['ChurchControl-Booth.ch5'] && unzip(outer['ChurchControl-Booth.ch5']);
+  const man = outer['ChurchControl-Booth_manifest.json'] && JSON.parse(outer['ChurchControl-Booth_manifest.json']);
+  ok(inner && man && man.projectname === 'ChurchControl-Booth.ch5' && man['sha-256'] === cryptoMod.createHash('sha256').update(outer['ChurchControl-Booth.ch5']).digest('hex'), 'the .ch5z holds the project (.ch5) and a manifest with its SHA-256, as Crestron\'s ch5-cli makes them');
+  ok(inner && String(inner['appui/manifest']) === 'apptype:ch5' && String(inner['index.html']).includes('"url":"http://192.168.51.20:' + HTTP + '/p/Booth"'), 'the project is a CH5 app whose page frames this Core\'s Booth station');
+  ok(!/=>|\bconst\b|\blet\b|`/.test(String(inner['index.html']).split('<script>')[1]), 'the shell\'s script is plain ES5, for old panel firmware');
+  // a fake TSW: SSH + SFTP, user admin / secret
+  const hostKey = cryptoMod.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'pkcs1', format: 'pem' } }).privateKey;
+  const panel = { files: {}, commands: [], dirs: [] };
+  const STATUS = sshUtils.sftp.STATUS_CODE;
+  const tsw = new SshServer({ hostKeys: [hostKey] }, client => {
+    client.on('authentication', ctx => (ctx.method === 'password' && ctx.username === 'admin' && ctx.password === 'secret' ? ctx.accept() : ctx.reject(['password'])));
+    client.on('session', accept => {
+      const session = accept();
+      session.on('exec', (acc, _rej, info) => { const st = acc(); panel.commands.push(info.command); st.write('Project load started\r\n'); st.exit(0); st.end(); });
+      session.on('sftp', acc => {
+        const sftp = acc(); const open = new Map(); let next = 0;
+        sftp.on('MKDIR', (id, path) => { panel.dirs.push(path); sftp.status(id, STATUS.OK); });
+        sftp.on('OPEN', (id, path) => { const h = Buffer.alloc(4); h.writeUInt32BE(next, 0); open.set(next++, { path, chunks: [] }); sftp.handle(id, h); });
+        sftp.on('WRITE', (id, handle, offset, data) => { open.get(handle.readUInt32BE(0)).chunks.push(Buffer.from(data)); sftp.status(id, STATUS.OK); });
+        sftp.on('FSTAT', (id) => sftp.attrs(id, { mode: 0o100644, size: 0, uid: 0, gid: 0, atime: 0, mtime: 0 }));
+        sftp.on('CLOSE', (id, handle) => { const f = open.get(handle.readUInt32BE(0)); if (f) panel.files[f.path] = Buffer.concat(f.chunks); sftp.status(id, STATUS.OK); });
+      });
+    });
+  });
+  await new Promise(res => tsw.listen(0, '127.0.0.1', res));
+  const tswPort = tsw.address().port;
+  const send = body => fetch(`${base}/api/crestron/send`, { method: 'POST', body: JSON.stringify({ station: 'Booth', host: '127.0.0.1', port: tswPort, core: 'http://192.168.51.20', ...body }) }).then(x => x.json());
+  const bad = await send({ username: 'admin', password: 'wrong' });
+  ok(!bad.ok && /refused user "admin"/.test(bad.error), `a wrong panel password is reported plainly ("${bad.error}")`);
+  const sent = await send({ username: 'admin', password: 'secret' });
+  const up = panel.files['display/ChurchControl-Booth.ch5z'];
+  ok(sent.ok && up && up.length > 500 && unzip(up)['ChurchControl-Booth_manifest.json'], `Send to panel uploads the project to the panel's display folder (${up ? up.length : 0} bytes)`);
+  ok(panel.commands.includes('projectload') && sent.log.some(l => l.includes('Project load started')), 'then tells the panel to load it (projectload)');
+  const off = await fetch(`${base}/api/crestron/send`, { method: 'POST', body: JSON.stringify({ station: 'Booth', host: '127.0.0.1', port: 1, username: 'admin', password: 'x' }) }).then(x => x.json());
+  ok(!off.ok && /SSH|refused|No answer/i.test(off.error), `a panel that isn't answering is reported plainly ("${off.error}")`);
+  tsw.close();
+}
+
 console.log('System mute');
 {
   const meta = (await fetch(`${base}/api/live`).then(r => r.json())).find(c => c.id === 'Core').controls.find(k => k.name === 'system_mute');

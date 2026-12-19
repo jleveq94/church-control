@@ -46,7 +46,7 @@ A simple Q-SYS-style control system for Faith Church. **The Mac mini is the core
 
 - a browser-based **designer**, for devices, audio, wiring, snapshots, panels and stations
 - an **audio engine** (`engine/`, written in C) that processes Dante audio in real time through Dante Virtual Soundcard
-- **touch panels**, served by URL to iPads, browsers and later Crestron
+- **touch panels**, served by URL to iPads, browsers and Crestron TSW panels
 - a **Q-SYS-compatible external API**, so Companion, Crestron and Extron can control it
 
 ## Run it
@@ -106,12 +106,22 @@ Without Dante Virtual Soundcard the audio engine reports "device not found" and 
 3. To start automatically: turn on **Start at Login** in the app (or use `bash scripts/install-macos-service.sh` instead of the app). Turn on automatic login for the Mac user so it comes back after a power cut.
 4. Edit from your own Mac: install the app there and choose **Connect to a Core…** (see *One Core, edit from any Mac* above). Choosing a Control port address (step 1) still lets the app on the Mac mini itself open the designer.
 
+### Crestron TSW touch panels
+
+A Crestron TSW panel (TSW-760, 770, 1060, 1070 and similar) shows a station through a small CH5 project that the Core builds for it. The project frames the station page full screen, and reconnects by itself when the Core restarts. You never rebuild it for panel changes: deploy, and the panel updates like an iPad does.
+
+1. On the panel: finish its setup screen (new firmware asks you to create an admin user), give it a fixed IP, and make sure SSH is on.
+2. In the designer, **Stations** tab → **Crestron…** on the station.
+3. Pick the address the panel reaches the Core on (the control port, NIC 1), type the panel's IP, user and password, and click **Send to panel**. The Core uploads the project over SFTP and runs `projectload`. The password is not saved.
+4. Or click **Download .ch5z** and load the file with Crestron Toolbox.
+
+This hasn't been tried on a real panel yet. If the panel shows "This panel's browser is too old", update its firmware.
+
 ## Not in this build yet (next)
 
 - **Dante routing control** (making Dante Controller subscriptions from the app) on NIC 2. Audio in and out works now through DVS.
 - Audio file player and multitrack recorder; acoustic echo cancellation; feedback suppression
 - A drag-and-drop audio schematic (the Audio tab is a source-picker list for now)
-- **Crestron TSW-1060 panel shell** (CH5 project export). For a quick bench test now, try the panel's EMS app mode with the station URL over http.
 - Drag-and-drop schematic canvas (devices and wiring are lists for now), shared layers and pop-ups, a block-based driver builder
 - Designer login (keep the designer on the control LAN only for now)
 
