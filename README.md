@@ -5,7 +5,9 @@
 Download **Church-Control-<version>-mac.dmg** from the [Releases page](https://github.com/jleveq94/church-control/releases), open it and drag **Church Control** to Applications. Nothing else to install: Node.js and the audio engine are inside the app.
 
 - The first time, macOS says it can't check the app for malicious software (it isn't notarized with an Apple Developer ID yet). Click **Done**, then open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
-- The app lives in the menu bar (three faders icon) and opens the designer in your browser. The menu has Open Designer, Open Touch Panels, **Emulator Mode** (no devices needed), **Start at Login**, Show Data Folder, Show Log, Restart Server and Quit.
+- The designer opens in the app's **own window** (no browser needed), with a normal Mac menu bar: **File → Designer (⌘1) / Touch Panels (⌘2)**, Open in Browser (⇧⌘B), Show Data Folder, Show Log, Restart Server; **Edit** (undo, copy, paste); **View** (reload, zoom, full screen); **Window**. Links to panels open in their own windows. Open and save dialogs are the normal Mac ones.
+- **Closing the window keeps Church Control running** in the menu bar (three faders icon), so touch panels, devices, schedules and audio keep working; click the icon or the app again to reopen the designer. **Quit** (⌘Q) stops the whole control system, so it asks first. The menu bar icon also has **Emulator Mode** (no devices needed) and **Start at Login** (starts in the background without a window).
+- Unsaved changes are kept as a draft when you close the designer, and come back next time.
 - Your designs and settings are kept in `~/Library/Application Support/Church Control/` (`data` for the live system, `data-emulator` for Emulator Mode); the log is in `~/Library/Logs/Church Control/runtime.log`. Updating the app keeps them.
 - Allow the microphone when macOS asks: that's how the audio engine reads Dante Virtual Soundcard and other inputs.
 - Use the app *or* the LaunchAgent from `scripts/install-macos-service.sh` on the Mac mini, not both: they use the same ports.
