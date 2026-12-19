@@ -4,6 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fakeGlobalCache } from '../server/emulators/globalcache.js';
 import { fakeWattBox, fakeExtron, fakeShelly, fakePjlink, fakeSacnNode } from '../server/emulators/devices.js';
 import { prontoToGc } from '../server/drivers/globalcache.js';
+import * as snapshotDriver from '../server/drivers/snapshot.js';
 import net from 'node:net';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
@@ -107,6 +108,34 @@ const mid = val('Stage.gain.4');
 ok(mid < 6 && mid > -20, `ramped recall passes through in-between values (${mid?.toFixed?.(1)} dB at 0.4 s)`);
 ok(await waitFor(() => val('Stage.gain.4') === -20, 3000), 'ramp lands on the saved value');
 wsSend({ t: 'set', addr: 'Scenes.ramp', value: 0 });
+
+console.log('Snapshots: Load next / previous');
+wsSend({ t: 'set', addr: 'Scenes.load.1', value: true });
+await waitFor(() => val('Stage.gain.4') === -20);
+wsSend({ t: 'set', addr: 'Scenes.load_next', value: true });
+ok(await waitFor(() => val('Stage.gain.4') === 6), 'Load next recalls the following snapshot');
+wsSend({ t: 'set', addr: 'Scenes.load_previous', value: true });
+ok(await waitFor(() => val('Stage.gain.4') === -20), 'Load previous recalls the one before');
+wsSend({ t: 'set', addr: 'Scenes.load_previous', value: true });
+await sleep(150);
+ok(val('Stage.gain.4') === -20, 'Load previous stops at the first snapshot (no wrap)');
+
+console.log('Global snapshot bank (built in, like Q-SYS)');
+const liveMeta = await fetch(`${base}/api/live`).then(r => r.json());
+const gmeta = (Array.isArray(liveMeta) ? liveMeta : []).find(c => c.id === 'Global');
+const gnames = gmeta ? gmeta.controls.map(c => c.name) : [];
+ok(!!gmeta, 'Global component is injected into the running design');
+ok(gnames.includes('load_next') && gnames.includes('load_previous') && gnames.includes('save.1'), 'Global has Load next / previous and save slots');
+ok(!gnames.includes('ramp'), 'Global has no ramp control (captures instantly, like Q-SYS)');
+wsSend({ t: 'set', addr: 'Stage.gain.5', value: -5 });
+await waitFor(() => val('Stage.gain.5') === -5);
+wsSend({ t: 'set', addr: 'Global.save.1', value: true });
+ok(await waitFor(() => val('Global.state.1') === 2), 'Global save captures the whole design');
+wsSend({ t: 'set', addr: 'Stage.gain.5', value: 3 });
+await waitFor(() => val('Stage.gain.5') === 3);
+ok(await waitFor(() => val('Global.state.1') === 3), 'a changed control marks the Global snapshot "changed"');
+wsSend({ t: 'set', addr: 'Global.load.1', value: true });
+ok(await waitFor(() => val('Stage.gain.5') === -5), 'Global load restores a control in another component');
 
 console.log('QRC-compatible API (what Companion / Crestron would use)');
 const qrc = await qrcClient(QRC);
@@ -705,6 +734,91 @@ console.log('Emulate mode (no Mac mini, Dante or devices)');
   if (failed) console.log(elog.split('\n').slice(-15).join('\n'));
   try { fs.rmSync(EDATA, { recursive: true, force: true }); } catch {}
 }
+// ---- snapshot driver, in process: write-protect, scene mode, Global auto-save ----
+// A tiny fake engine, so the fast corner cases don't need a whole running Core.
+console.log('Snapshot driver: write-protect, scene mode, auto-save');
+{
+  const mkEngine = () => {
+    const comps = new Map();
+    const emitter = {};
+    const listeners = [];
+    const eng = {
+      components: comps,
+      defineControl(id, name, spec) { const c = comps.get(id) || comps.set(id, { id, type: 'custom', controls: new Map() }).get(id); c.controls.set(name, { name, value: spec.value ?? (spec.type === 'bool' ? false : spec.type === 'string' ? '' : 0), mode: spec.mode || 'rw', type: spec.type, ...spec }); },
+      addComp(id, type, controls) { const c = { id, type, controls: new Map() }; for (const [n, s] of Object.entries(controls)) c.controls.set(n, { name: n, value: s.value ?? 0, mode: s.mode || 'rw', type: s.type || 'float', ...s }); comps.set(id, c); },
+      getMeta(a) { const [id, ...r] = a.split('.'); return comps.get(id)?.controls.get(r.join('.')); },
+      update(a, v) { const m = eng.getMeta(a); if (m) m.value = v; },
+      set(a, v) { const m = eng.getMeta(a); if (!m) return; m.value = v; for (const fn of listeners) fn(a); },
+      on(_e, fn) { listeners.push(fn); },
+      off(_e, fn) { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); },
+    };
+    return eng;
+  };
+  const mkBank = (cfg, members) => {
+    const eng = mkEngine();
+    eng.addComp('A', 'custom', { gain: { type: 'float', value: 0, min: -60, max: 12 }, mute: { type: 'bool', value: false }, go: { type: 'trigger' }, level: { type: 'float', mode: 'r', value: 7 } });
+    const comp = { id: 'Bank', type: 'snapshot-bank' };
+    const store = {};
+    const drv = snapshotDriver.create(eng, comp, { count: 4, ramp: 0, members, ...cfg }, { state: store, persist() {}, log() {} });
+    drv.start();
+    return { eng, drv, store };
+  };
+
+  // Write-protect: Save is blocked until you unlock it.
+  {
+    const { eng, drv } = mkBank({ mode: 'write-protect' }, ['A.gain']);
+    ok(eng.getMeta('Bank.write_protect')?.value === true, 'a write-protect bank starts protected');
+    eng.set('A.gain', -10);
+    drv.onSet('save.1');
+    ok(eng.getMeta('Bank.state.1').value === 0, 'Save does nothing while protected');
+    eng.getMeta('Bank.write_protect').value = false; // unlock
+    drv.onSet('save.1');
+    ok(eng.getMeta('Bank.state.1').value === 2, 'Save stores once unlocked');
+    eng.set('A.gain', 3); drv.onSet('load.1');
+    ok(eng.getMeta('A.gain').value === -10, 'Load recalls the saved value');
+  }
+
+  // Scene mode: loading a different scene saves the one showing first.
+  {
+    const { eng, drv } = mkBank({ mode: 'scene' }, ['A.gain']);
+    eng.getMeta('Bank.write_protect').value = false;
+    eng.set('A.gain', -10); drv.onSet('save.1');       // scene 1 = -10
+    eng.set('A.gain', 4); drv.onSet('save.2');         // scene 2 = 4 (and now showing scene 2)
+    drv.onSet('load.1');                               // scene mode re-saves scene 2 (= 4), loads scene 1
+    ok(eng.getMeta('A.gain').value === -10, 'loading scene 1 recalls its value');
+    eng.set('A.gain', -2);                             // nudge scene 1 live
+    drv.onSet('load.2');                               // scene mode saves scene 1 (= -2) before loading 2
+    ok(eng.getMeta('A.gain').value === 4, 'loading scene 2 recalls its value');
+    drv.onSet('load.1');
+    ok(eng.getMeta('A.gain').value === -2, 'scene mode saved the live change into scene 1 before leaving it');
+  }
+
+  // Trigger controls are never captured.
+  {
+    const { eng, drv, store } = mkBank({}, ['A']);
+    eng.set('A.gain', 5); drv.onSet('save.1');
+    ok(!('A.go' in store.snapshots[1]) && 'A.gain' in store.snapshots[1] && !('A.level' in store.snapshots[1]), 'a snapshot captures read/write controls only (no triggers, no read-only)');
+  }
+
+  // Global bank: captures everything and auto-saves the loaded snapshot after a change.
+  await (async () => {
+    const eng = mkEngine();
+    eng.addComp('A', 'custom', { gain: { type: 'float', value: 0 }, mute: { type: 'bool', value: false } });
+    eng.addComp('B', 'custom', { level: { type: 'float', value: 1 } });
+    const store = {};
+    const drv = snapshotDriver.create(eng, { id: 'G', type: 'snapshot-bank' }, { global: true, autosave: true, autosaveMs: 40, count: 4 }, { state: store, persist() {}, log() {} });
+    drv.start();
+    ok(eng.getMeta('G.ramp') === undefined && eng.getMeta('G.load_next') !== undefined, 'the Global bank has no ramp but does have Load next');
+    eng.set('A.gain', 2); eng.set('B.level', 9);
+    drv.onSet('save.1');
+    ok(store.snapshots[1]['A.gain'] === 2 && store.snapshots[1]['B.level'] === 9, 'Global captures controls across every component');
+    eng.set('A.gain', 8);                 // change a member: should auto-save ~40 ms later
+    await sleep(120);
+    ok(store.snapshots[1]['A.gain'] === 8, 'the loaded Global snapshot auto-saves after a change');
+    drv.stop();
+  })();
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.log('\nServer log:\n' + serverLog.split('\n').slice(-30).join('\n')); }
 try { fs.rmSync(DATA, { recursive: true, force: true }); } catch {}

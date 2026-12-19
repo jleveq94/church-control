@@ -53,7 +53,8 @@ function setDirty(v) {
   if (st) { st.textContent = v ? 'Unsaved changes' : (baseVersion ? `In sync with Core · v${baseVersion}` : ''); st.classList.toggle('dirty', v); st.title = v ? 'Your changes are kept in this browser. Save to Core & Run (F5) runs them; Load from Core (F8) throws them away.' : 'The designer shows the design running on the Core.'; }
 }
 function normalize(d) {
-  d.components ||= []; d.wires ||= []; d.audioWires ||= []; d.panels ||= []; d.stations ||= [];
+  d.components ||= []; d.wires ||= []; d.audioWires ||= []; d.panels ||= []; d.stations ||= []; d.monitors ||= [];
+  d.globalSnapshots ||= { count: 8 };
   if (!Array.isArray(d.schematicPages) || !d.schematicPages.length) d.schematicPages = [{ id: 'p1', name: 'Page 1' }];
   syncFlags(d);
   return d;

@@ -1,6 +1,17 @@
-# Crestron TSW touch panels
+# Crestron TSW touch panels, Q-SYS-style snapshots and schematic readouts
 
 ## What's new
+
+### Snapshots, the Q-SYS way
+- Every design now has a built-in **Global snapshots** bank, like Q-SYS: it captures **every read/write control** in the whole design, so you can save and recall the entire state without adding anything to it. It's always on the schematic and can't be renamed or deleted. Set how many snapshots it holds (1–24) in its properties.
+- The Global bank **auto-saves** the loaded snapshot about 30 seconds after any control changes, so your current look is kept without pressing Save (turn it off in its properties). It captures instantly, with no ramp.
+- Snapshot banks now have **Load next** and **Load previous** buttons (and controls, so you can wire them to a button or a Crestron key). They stop at the ends — no wrapping around.
+- A **Write protect** switch on the control panel of a write-protect or scene bank: flip it to block Save while you recall looks, flip it back to store again — live, without redeploying.
+- Load buttons match Q-SYS's colours: **bright** green while the controls still match what was saved, **dim** once they've changed, dark when the slot is empty.
+
+### Live readouts on the schematic
+- Open any block's control panel (double-click it) and **drag a control onto the schematic** to drop a live readout there — a quick status view without opening the block. For example, open the Mac mini Core and drag its status reader onto the canvas.
+- Readouts are **live and operable**: a status or meter shows the current value; a fader, toggle or button you can actually use, right on the schematic. They track the blocks as you pan and zoom. Drag a readout's header to move it; **✕** or **Delete** removes it.
 
 ### Crestron TSW panels
 - A Crestron TSW panel (TSW-760, 770, 1060, 1070 and similar) can now show a station. On the **Stations** tab, click **Crestron…** next to a station.

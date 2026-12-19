@@ -35,15 +35,18 @@ const fire = (ctx, comp, name) => ctx.send({ t: 'set', addr: `${comp.id}.${name}
 const SNAP_STATE = ['Empty', 'Saved', 'Loaded', 'Changed'];
 function snapshotPanel(comp, ctx) {
   const cfg = comp.config || {};
+  const global = !!cfg.global;
   const count = clamp(Number(cfg.count) || 8, 1, 24);
+  const lockable = !global && (cfg.mode === 'write-protect' || cfg.mode === 'scene');
   const root = h('div', { class: 'dsp-ed' });
   const specs = specsOf(ctx);
-  if (!specs.has('ramp')) specs.set('ramp', { type: 'float', min: 0, max: 60, units: 's', def: Number(cfg.ramp) || 0, decimals: 1 });
+  if (!global && !specs.has('ramp')) specs.set('ramp', { type: 'float', min: 0, max: 60, units: 's', def: Number(cfg.ramp) || 0, decimals: 1 });
   if (!specs.has('last')) specs.set('last', { type: 'int', min: 0, max: count, def: 0, decimals: 0 });
+  if (lockable && !specs.has('write_protect')) specs.set('write_protect', { type: 'bool', def: cfg.mode === 'write-protect', onText: 'Protected', offText: 'Unlocked' });
   for (let n = 1; n <= count; n++) if (!specs.has(`state.${n}`)) specs.set(`state.${n}`, { type: 'int', min: 0, max: 3, def: 0, decimals: 0 });
   const B = new Binder({ ...ctx, comp, specs }, root);
-  const protect = cfg.mode === 'write-protect';
 
+  const saveBtns = [];
   const rows = Math.min(count, 8);
   const grid = h('div', { class: 'snap-grid', style: { gridTemplateRows: `repeat(${rows + 1}, auto)` } });
   for (let col = 0; col < Math.ceil(count / rows); col++) {
@@ -51,7 +54,8 @@ function snapshotPanel(comp, ctx) {
   }
   for (let n = 1; n <= count; n++) {
     const load = h('button', { class: 'snap-btn load', title: 'Recall the values saved in this snapshot', onclick: () => fire(ctx, comp, `load.${n}`) }, `Load ${n}`);
-    const save = h('button', { class: 'snap-btn save', disabled: protect || null, title: protect ? 'This bank is write-protected' : 'Store the current values in this snapshot', onclick: () => fire(ctx, comp, `save.${n}`) }, `Save ${n}`);
+    const save = h('button', { class: 'snap-btn save', title: 'Store the current values in this snapshot', onclick: () => fire(ctx, comp, `save.${n}`) }, `Save ${n}`);
+    saveBtns.push(save);
     const state = h('span', { class: 'snap-state' });
     B.watch(`state.${n}`, v => {
       v = Number(v) || 0;
@@ -61,21 +65,32 @@ function snapshotPanel(comp, ctx) {
     const col = Math.floor((n - 1) / rows) + 1;
     grid.append(h('div', { class: 'snap-row', style: { gridColumn: col } }, load, save, state));
   }
+  // Write protect: disable every Save while it's on (set by mode, or toggled live).
+  const setProtected = p => saveBtns.forEach(b => { b.disabled = p; b.title = p ? 'This bank is write-protected' : 'Store the current values in this snapshot'; });
+  if (lockable) B.watch('write_protect', v => setProtected(!!v)); else if (global) {/* global never locks */}
+
+  const prevNext = h('div', { class: 'snap-prevnext' },
+    h('button', { class: 'gc-big small', title: 'Load the snapshot before the one showing now', onclick: () => fire(ctx, comp, 'load_previous') }, '◀ Prev'),
+    h('button', { class: 'gc-big small', title: 'Load the snapshot after the one showing now', onclick: () => fire(ctx, comp, 'load_next') }, 'Next ▶'));
 
   const last = h('div', { class: 'lcd' });
   B.watch('last', v => { last.textContent = Number(v) ? `Snapshot ${v}` : '—'; });
   const members = (cfg.members || []).filter(Boolean);
-  const holds = members.length
-    ? h('div', { class: 'snap-chips' }, members.slice(0, 12).map(m => h('span', { class: 'snap-chip' }, m)), members.length > 12 ? h('span', { class: 'snap-chip' }, `+${members.length - 12} more`) : null)
-    : h('div', { class: 'warn-line' }, 'No controls in this bank yet: add blocks or controls to it in its properties, or wire control pins into it.');
-  const modeNote = { 'write-protect': 'Write-protected: snapshots can be loaded but not saved.', scene: 'Scene mode: loading a snapshot first saves changes to the one that was loaded.' }[cfg.mode] || '';
+  const holds = global
+    ? h('div', { class: 'kn-label', style: { textAlign: 'left' } }, 'Every read/write control in the design. Auto-saves the loaded snapshot a few seconds after anything changes, like Q-SYS.')
+    : members.length
+      ? h('div', { class: 'snap-chips' }, members.slice(0, 12).map(m => h('span', { class: 'snap-chip' }, m)), members.length > 12 ? h('span', { class: 'snap-chip' }, `+${members.length - 12} more`) : null)
+      : h('div', { class: 'warn-line' }, 'No controls in this bank yet: add blocks or controls to it in its properties, or wire control pins into it.');
+  const modeNote = global ? '' : ({ 'write-protect': 'Write-protected: snapshots can be loaded but not saved.', scene: 'Scene mode: loading a snapshot first saves changes to the one that was loaded.' }[cfg.mode] || '');
 
   const side = h('div', { class: 'kcol snap-side' },
-    knob(B, 'ramp', 'Ramp time', '#3fb950'),
+    global ? null : knob(B, 'ramp', 'Ramp time', '#3fb950'),
+    lockable ? sw(B, 'write_protect', 'Write protect', { color: '#d29922' }) : null,
     h('div', { class: 'kn-label' }, 'Last loaded'), last,
     h('div', { class: 'snap-key' }, h('span', { class: 'snap-dot s2' }), 'matches', h('span', { class: 'snap-dot s3' }), 'changed', h('span', { class: 'snap-dot s1' }), 'saved'));
-  root.append(h('div', { class: 'ed-grid one' }, section('Snapshots', '#3fb950',
+  root.append(h('div', { class: 'ed-grid one' }, section(global ? 'Global snapshots' : 'Snapshots', '#3fb950',
     h('div', { class: 'snap-wrap' }, grid, side),
+    prevNext,
     modeNote ? h('div', { class: 'kn-label', style: { textAlign: 'left', marginTop: '8px' } }, modeNote) : null,
     h('div', { class: 'kn-label', style: { textAlign: 'left', margin: '10px 0 4px' } }, 'Holds'), holds)));
   return root;
@@ -331,8 +346,32 @@ function colorFor(base) {
   return '#39c5cf';
 }
 
-// One control, drawn by what it is.
-function widget(B, ctx, comp, id, name, label, compact = false) {
+// One control, drawn by what it is. In a block's control panel (ctx.dragOut) each control can be
+// dragged onto the schematic to drop a live readout there; monitors render with ctx.dragOut off.
+export function widget(B, ctx, comp, id, name, label, compact = false) {
+  const node = widget0(B, ctx, comp, id, name, label, compact);
+  return ctx && ctx.dragOut ? makeDraggable(node, id, name, label) : node;
+}
+function makeDraggable(node, id, name, label) {
+  if (!node || typeof node.addEventListener !== 'function') return node;
+  const bind = `${id}.${name}`;
+  const start = e => { e.dataTransfer.setData('application/x-cc-monitor', JSON.stringify({ bind, label: label || prettyName(name) })); e.dataTransfer.effectAllowed = 'copy'; };
+  const interactive = node.tagName === 'BUTTON' || /\b(tog|kn|fader|sel|radio|enum-row|gc-input)\b/.test(node.className || '') || !!node.querySelector?.('button,input,svg,.sw,.sel-btn');
+  node.classList.add('mon-src');
+  if (!interactive) {
+    node.setAttribute('draggable', 'true');
+    node.addEventListener('dragstart', start);
+  } else {
+    if (!node.style.position) node.style.position = 'relative';
+    const grip = h('span', { class: 'mon-grip', title: 'Drag onto the schematic for a live readout' }, '\u283f');
+    grip.setAttribute('draggable', 'true');
+    grip.addEventListener('dragstart', e => { e.stopPropagation(); start(e); });
+    grip.addEventListener('pointerdown', e => e.stopPropagation());
+    node.appendChild(grip);
+  }
+  return node;
+}
+function widget0(B, ctx, comp, id, name, label, compact = false) {
   const sp = B.spec(name);
   const ro = sp.mode === 'r';
   if (sp.type === 'trigger') return h('button', { class: `gc-big small${compact ? ' tiny' : ''}`, disabled: ro || null, onclick: () => ctx.send({ t: 'set', addr: `${id}.${name}`, value: true }) }, label || 'Go');

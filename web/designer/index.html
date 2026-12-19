@@ -93,6 +93,21 @@
   .page-add { border: none; background: none; font-size: 18px; line-height: 1; padding: 4px 10px 6px; color: #475467; cursor: pointer; }
   .page-add:hover { color: #2f6fe4; }
   .schem-wrap > svg.schem { position: absolute; left: 0; right: 0; bottom: 0; top: 36px; width: 100%; height: calc(100% - 36px); }
+  /* Live, operable control readouts dropped onto the schematic. The layer is transformed with the view. */
+  .schem-mon-layer { position: absolute; left: 0; right: 0; bottom: 0; top: 36px; transform-origin: 0 0; pointer-events: none; z-index: 2; }
+  .schem-mon { position: absolute; width: 148px; background: #16181d; color: #e6e8ec; border: 1px solid #2b3038; border-radius: 8px; box-shadow: 0 4px 14px rgba(16,24,40,.22); pointer-events: auto; overflow: hidden; }
+  .schem-mon.sel { border-color: #f79009; box-shadow: 0 0 0 2px rgba(247,144,9,.4); }
+  .schem-mon-head { display: flex; align-items: center; gap: 4px; padding: 3px 4px 3px 6px; background: #1f232b; border-bottom: 1px solid #2b3038; cursor: move; font-size: 11px; }
+  .schem-mon-grip { color: #5b636e; cursor: move; }
+  .schem-mon-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c9d1d9; }
+  .schem-mon-x { border: none; background: none; color: #8b949e; cursor: pointer; font-size: 12px; padding: 0 2px; line-height: 1; }
+  .schem-mon-x:hover { color: #f97066; }
+  .schem-mon-body { padding: 8px; display: flex; justify-content: center; }
+  .schem-mon-miss { color: #8b949e; font-size: 11px; text-align: center; }
+  /* A control that can be dragged out of a control panel to make a monitor. */
+  .mon-src[draggable="true"] { cursor: grab; }
+  .mon-grip { position: absolute; top: 2px; right: 2px; font-size: 11px; color: #5b636e; cursor: grab; opacity: .5; }
+  .mon-grip:hover { opacity: 1; color: #c9d1d9; }
   .pin.pin-sel { stroke: #f79009; stroke-width: 4; }
   .flag { cursor: pointer; }
   .flag-stub { stroke: #667085; stroke-width: 1.4; }
@@ -282,6 +297,8 @@
   .snap-btn:active { transform: translateY(1px); filter: brightness(1.2); }
   .snap-state { color: #8b949e; font-size: 10.5px; }
   .snap-side { min-width: 110px; }
+  .snap-prevnext { display: flex; gap: 8px; margin-top: 10px; }
+  .snap-prevnext button { flex: 1; }
   .snap-key { display: grid; grid-template-columns: 12px auto; gap: 4px 6px; align-items: center; color: #8b949e; font-size: 10.5px; margin-top: 6px; }
   .snap-dot { width: 10px; height: 10px; border-radius: 3px; } .snap-dot.s1 { background: #24402c; border: 1px solid #2ea043; } .snap-dot.s2 { background: #3fb950; } .snap-dot.s3 { background: #2a4a32; border: 1px solid #3fb950; }
   .lcd { display: inline-block; background: #0d1117; border: 1px solid #2b3038; border-radius: 4px; padding: 3px 8px; color: #7ee787; font-family: ui-monospace, Menlo, monospace; font-size: 12px; min-width: 60px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
