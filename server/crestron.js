@@ -66,14 +66,23 @@ export function projectName(stationId) {
 
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-/** The shell's index.html: frames coreUrl/p/<station>, and keeps it there. Plain ES5, no modules. */
-export function shellHtml({ coreUrl, station, stationName }) {
+/** A short random id for a panel's bootstrap project: 16 hex chars. */
+export function newToken() {
+  return crypto.randomBytes(8).toString('hex');
+}
+
+/**
+ * The on-panel shell's index.html (plain ES5, for old panel firmware). It frames a page the Core
+ * serves (a station, or the enrollment page) and keeps it there: if the page goes quiet — the Core
+ * is off, restarting or off-network — it shows why and reloads. `url` is absolute (on coreUrl).
+ */
+function frameShell({ coreUrl, url, title, subject, connectingMsg }) {
   const core = String(coreUrl).replace(/\/+$/, '');
-  const cfg = JSON.stringify({ core, url: `${core}/p/${encodeURIComponent(station)}`, station, name: stationName || station }).replace(/</g, '\\u003c');
+  const cfg = JSON.stringify({ core, url, subject, connecting: connectingMsg }).replace(/</g, '\\u003c');
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>${esc(stationName || station)} · Church Control</title>
+<title>${esc(title)}</title>
 <style>
 html, body { margin: 0; height: 100%; background: #0d0f13; overflow: hidden; color: #f2f4f8; font-family: "Helvetica Neue", Roboto, Arial, sans-serif; }
 #f { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; background: #0d0f13; }
@@ -82,11 +91,10 @@ html, body { margin: 0; height: 100%; background: #0d0f13; overflow: hidden; col
   -webkit-box-align: center; -webkit-align-items: center; align-items: center; text-align: center; padding: 24px; background: #0d0f13; font-size: 30px; font-weight: 600; }
 #msg small { display: block; margin-top: 16px; max-width: 760px; font-size: 18px; font-weight: 400; opacity: .7; line-height: 1.4; }
 #msg .dot { width: 34px; height: 34px; margin-bottom: 22px; border: 4px solid #2a2f3a; border-top-color: #f5a623; border-radius: 50%; -webkit-animation: r 1s linear infinite; animation: r 1s linear infinite; }
-@-webkit-keyframes r { to { -webkit-transform: rotate(360deg); } } @keyframes r { to { transform: rotate(360deg); } }
 </style></head>
 <body>
 <iframe id="f" allow="autoplay; fullscreen"></iframe>
-<div id="msg"><div class="dot"></div><div id="t">Connecting to Church Control…</div><small id="s"></small></div>
+<div id="msg"><div class="dot"></div><div id="t">${esc(connectingMsg)}</div><small id="s"></small></div>
 <script>
 (function () {
   var CFG = ${cfg};
@@ -95,25 +103,25 @@ html, body { margin: 0; height: 100%; background: #0d0f13; overflow: hidden; col
   var lastSeen = 0, started = 0, up = false;
   function show(title, sub) { t.textContent = title; s.textContent = sub || ''; msg.style.display = ''; }
   function hide() { msg.style.display = 'none'; }
-  // The station page needs a browser from about 2017 on (Chrome 61: JavaScript modules).
+  // The Core's pages need a browser from about 2017 on (Chrome 61: JavaScript modules).
   if (!('noModule' in document.createElement('script'))) {
-    show('This panel\\'s web browser is too old for Church Control', 'Update the panel firmware (Crestron Toolbox or the panel\\'s web page), then reload the project. Station: ' + CFG.name + '.');
+    show('This panel\\'s web browser is too old for Church Control', 'Update the panel firmware (Crestron Toolbox or the panel\\'s web page), then reload the project. ' + CFG.subject);
     return;
   }
-  function load() { started = Date.now(); lastSeen = 0; f.src = CFG.url + '?shell=ch5&t=' + started; }
+  function load() { started = Date.now(); lastSeen = 0; f.src = CFG.url + (CFG.url.indexOf('?') < 0 ? '?' : '&') + 't=' + started; }
   window.addEventListener('message', function (e) {
     var d = e.data;
     if (!d || d.cc !== 'panel' || (e.origin && e.origin !== origin)) return;
     lastSeen = Date.now();
     if (d.state === 'alive') { up = true; hide(); }
   });
-  // No word from the station page: the Core is off, restarting or unreachable. Show why, and retry.
+  // No word from the framed page: the Core is off, restarting or unreachable. Show why, and retry.
   setInterval(function () {
     var now = Date.now();
     var silent = lastSeen ? now - lastSeen > 35000 : now - started > 15000;
     if (!silent) return;
-    show(up ? 'Reconnecting to Church Control…' : 'Connecting to Church Control…',
-      'Looking for the Core at ' + CFG.core + '. Check the panel is on the control network and Church Control is running on the Mac mini. Station: ' + CFG.name + '.');
+    show(up ? 'Reconnecting to Church Control…' : CFG.connecting,
+      'Looking for the Core at ' + CFG.core + '. Check the panel is on the control network and Church Control is running on the Mac mini. ' + CFG.subject);
     up = false;
     load();
   }, 5000);
@@ -122,6 +130,28 @@ html, body { margin: 0; height: 100%; background: #0d0f13; overflow: hidden; col
 </script>
 </body></html>
 `;
+}
+
+/** The shell for a station (the station is baked in): frames coreUrl/p/<station>. */
+export function shellHtml({ coreUrl, station, stationName }) {
+  return frameShell({
+    coreUrl,
+    url: `${String(coreUrl).replace(/\/+$/, '')}/p/${encodeURIComponent(station)}?shell=ch5`,
+    title: `${stationName || station} · Church Control`,
+    subject: `Station: ${stationName || station}.`,
+    connectingMsg: 'Connecting to Church Control…',
+  });
+}
+
+/** The bootstrap shell (no station baked in): frames the Core's enrollment page for this token. */
+export function enrollShellHtml({ coreUrl, token }) {
+  return frameShell({
+    coreUrl,
+    url: `${String(coreUrl).replace(/\/+$/, '')}/enroll?token=${encodeURIComponent(token)}`,
+    title: 'Church Control panel',
+    subject: 'Set this panel up in Church Control → Stations.',
+    connectingMsg: 'Connecting to Church Control…',
+  });
 }
 
 /** Builds the .ch5z for a station. Returns { name, file: "<name>.ch5z", data: Buffer }. */
@@ -140,13 +170,33 @@ export function buildCh5z({ coreUrl, station, stationName, when = new Date() }) 
   return { name, file: `${name}.ch5z`, data: outer };
 }
 
+/**
+ * Builds the bootstrap .ch5z for a panel: no station baked in. The panel frames the Core's /enroll
+ * page for this token, so the Core can see the panel the moment it powers on and you assign it to a
+ * station from Church Control — no re-push to change what it shows. Returns { name, file, data }.
+ */
+export function buildBootstrapCh5z({ coreUrl, token, when = new Date() }) {
+  const name = `ChurchControl-Panel-${String(token).replace(/[^A-Za-z0-9_-]+/g, '').slice(0, 16) || 'x'}`;
+  const inner = zip([
+    { name: 'index.html', data: enrollShellHtml({ coreUrl, token }) },
+    { name: 'appui/', data: Buffer.alloc(0) },
+    { name: 'appui/manifest', data: 'apptype:ch5' },
+  ], when);
+  const manifest = { projectname: `${name}.ch5`, modifiedtime: when.toISOString(), 'sha-256': crypto.createHash('sha256').update(inner).digest('hex') };
+  const outer = zip([
+    { name: `${name}.ch5`, data: inner },
+    { name: `${name}_manifest.json`, data: JSON.stringify(manifest) },
+  ], when);
+  return { name, file: `${name}.ch5z`, data: outer };
+}
+
 // ---------- loading it onto a panel ----------
 /**
  * Upload the project to a TSW over SFTP (into display/) and tell it to load it (`projectload`), as
  * Crestron's ch5-cli does. The panel needs SSH on and an admin user (set up on the panel's first boot).
  * Resolves with a log of what happened; rejects with a readable error.
  */
-export async function sendToPanel({ host, port = 22, username, password, file, data, timeoutMs = 20000 }) {
+export async function sendToPanel({ host, port = 22, username, password, file, data, timeoutMs = 20000, probe = false }) {
   const { Client } = await import('ssh2');
   const log = [];
   const conn = new Client();
@@ -182,7 +232,10 @@ export async function sendToPanel({ host, port = 22, username, password, file, d
     const out = await exec('projectload');
     log.push(`projectload${out ? `: ${out}` : ''}`);
     log.push('The panel is loading the project; it shows the station in a few seconds.');
-    return { ok: true, log };
+    // Best-effort: note the panel's own host name so Church Control can label it. Not all firmware
+    // answers `hostname`, so never let this fail the send.
+    const host2 = probe ? await exec('hostname').then(h => h.split(/\s+/).pop()).catch(() => '') : '';
+    return { ok: true, log, host: host2 };
   } finally {
     try { conn.end(); } catch {}
   }

@@ -108,14 +108,17 @@ Without Dante Virtual Soundcard the audio engine reports "device not found" and 
 
 ### Crestron TSW touch panels
 
-A Crestron TSW panel (TSW-760, 770, 1060, 1070 and similar) shows a station through a small CH5 project that the Core builds for it. The project frames the station page full screen, and reconnects by itself when the Core restarts. You never rebuild it for panel changes: deploy, and the panel updates like an iPad does.
+A Crestron TSW panel (TSW-760, 770, 1060, 1070 and similar) shows a station through a small CH5 project that the Core builds for it. The project frames the station page full screen and reconnects by itself when the Core restarts. You never rebuild it for panel changes: deploy, and the panel updates like an iPad does.
 
-1. On the panel: finish its setup screen (new firmware asks you to create an admin user), give it a fixed IP, and make sure SSH is on.
-2. In the designer, **Stations** tab → **Crestron…** on the station.
-3. Pick the address the panel reaches the Core on (the control port, NIC 1), type the panel's IP, user and password, and click **Send to panel**. The Core uploads the project over SFTP and runs `projectload`. The password is not saved.
-4. Or click **Download .ch5z** and load the file with Crestron Toolbox.
+First get into the panel. On the panel's setup screen, finish first-boot (new firmware makes you create an admin user), give it a fixed IP, and make sure SSH is on. If the panel is locked by a previous system and the setup screen won't open, connect Crestron Toolbox over USB-C and run `restore` in its Text Console — that bypasses the locked UI.
 
-This hasn't been tried on a real panel yet. If the panel shows "This panel's browser is too old", update its firmware.
+There are two ways to load it, both on the **Stations** tab:
+
+**A panel that shows one fixed station** — click **Crestron…** on that station's row. Pick the address the panel reaches the Core on (the control port, NIC 1), type the panel's IP, user and password, and click **Send to panel**. The Core uploads the project over SFTP and runs `projectload`. Or **Download .ch5z** and load it with Crestron Toolbox. The password is not saved.
+
+**A panel you set up from the app (auto-enroll)** — under **Crestron panels**, click **Add a Crestron panel** and send (or download) a one-time *bootstrap* project. From then on, whenever that panel powers on it reports to the Core and appears in the **Crestron panels** list; pick which station it shows from the dropdown there. Changing the station switches the panel live — you never load anything onto it again. This is the "plug it in and set it up in Church Control" flow.
+
+None of this has been tried on real Crestron hardware yet. If a panel shows "This panel's browser is too old", update its firmware.
 
 ## Not in this build yet (next)
 

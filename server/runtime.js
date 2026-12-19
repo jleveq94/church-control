@@ -32,8 +32,14 @@ export class Runtime {
     this.engine = new Engine();
     this.designFile = path.join(dataDir, 'design.json');
     this.stateFile = path.join(dataDir, 'state.json');
+    this.crestronFile = path.join(dataDir, 'crestron.json');
     this.design = this._readJson(this.designFile, null) || (process.env.CC_EMPTY ? structuredClone(EMPTY_DESIGN) : demoDesign({ emulate: !!config?.emulate }));
     this.state = this._readJson(this.stateFile, { values: {}, drivers: {} });
+    // Enrolled Crestron panels. Durable fields (token, label, host, station, firstSeen) live in
+    // crestron.json; live fields (ip, lastSeen) are rebuilt as panels phone home, so they're kept
+    // only in memory and not saved with the design (no save-conflict with designers).
+    this.crestron = this._readJson(this.crestronFile, {}) || {};
+    this.crestronLive = new Map();
     this.drivers = [];
     this.rev = 0;
     this.warnings = [];
@@ -126,6 +132,57 @@ export class Runtime {
       }
     }
     this._writeJson(this.stateFile, this.state);
+  }
+
+  // ---------- enrolled Crestron panels ----------
+  _crestronSave() { try { this._writeJson(this.crestronFile, this.crestron); } catch (e) { this.log('crestron save error', e.message); } }
+
+  /** Register a panel (new token) with a label and optional host. Returns the record. */
+  crestronAdd(token, { label, host } = {}) {
+    this.crestron[token] = { token, label: label || 'New panel', host: host || '', station: '', firstSeen: Date.now() };
+    this._crestronSave();
+    return this.crestron[token];
+  }
+  /** A panel phoned home: note its IP and that it's alive now. Returns the record, or null if unknown. */
+  crestronSeen(token, ip) {
+    if (!this.crestron[token]) return null;
+    this.crestronLive.set(token, { ip: ip || '', lastSeen: Date.now() });
+    return this.crestron[token];
+  }
+  crestronAssign(token, station) {
+    if (!this.crestron[token]) return false;
+    this.crestron[token].station = station || '';
+    this._crestronSave();
+    return true;
+  }
+  crestronLabel(token, label) {
+    if (!this.crestron[token]) return false;
+    this.crestron[token].label = String(label || '').slice(0, 60) || 'Panel';
+    this._crestronSave();
+    return true;
+  }
+  crestronForget(token) {
+    if (!this.crestron[token]) return false;
+    delete this.crestron[token];
+    this.crestronLive.delete(token);
+    this._crestronSave();
+    return true;
+  }
+  /** The station a panel should show now, or '' — only if that station still exists in the design. */
+  crestronStationFor(token) {
+    const rec = this.crestron[token];
+    if (!rec || !rec.station) return '';
+    return (this.design.stations || []).some(s => s.id === rec.station) ? rec.station : '';
+  }
+  /** All enrolled panels for the designer, newest first, with live online/ip merged in. */
+  crestronListForUi() {
+    const now = Date.now();
+    return Object.values(this.crestron).map(r => {
+      const live = this.crestronLive.get(r.token) || {};
+      const st = (this.design.stations || []).find(s => s.id === r.station);
+      return { token: r.token, label: r.label, host: r.host || '', station: st ? r.station : '', stationName: st ? st.name : '',
+        ip: live.ip || '', lastSeen: live.lastSeen || 0, online: !!(live.lastSeen && now - live.lastSeen < 15000) };
+    }).sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
   }
 
   validate(design) {

@@ -14,7 +14,7 @@ import { AudioHost } from './audio-host.js';
 import { BlockRegistry } from './blocks/registry.js';
 import { Emulator, DEFAULT_SOURCES, SOURCE_NAMES } from './emulator.js';
 import { advertise, localHostName, ipv4Addresses } from './discovery.js';
-import { buildCh5z, sendToPanel } from './crestron.js';
+import { buildCh5z, buildBootstrapCh5z, sendToPanel, newToken } from './crestron.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Emulate mode (npm run emulate): no Mac mini, Dante or devices needed. Uses its own data folder.
@@ -100,6 +100,9 @@ function readBody(req) {
     req.on('end', () => { try { resolve(b ? JSON.parse(b) : {}); } catch (e) { reject(e); } });
   });
 }
+// The caller's IPv4, for labelling an enrolled panel. Strips the IPv6-mapped prefix node uses.
+function clientIp(req) { return String(req.socket.remoteAddress || '').replace(/^::ffff:/, ''); }
+
 function interfaces() {
   const out = [];
   for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
@@ -115,6 +118,7 @@ async function handle(req, res) {
     if (p === '/') { res.writeHead(302, { Location: '/designer/' }); return res.end(); }
     if (p.startsWith('/api/')) return await api(req, res, p, url);
     if (/^\/(p|uci)\/[^/]+\/?$/.test(p)) return sendFile(res, path.join(WEB, 'panel', 'index.html'));
+    if (p === '/enroll' || p === '/enroll/') return sendFile(res, path.join(WEB, 'panel', 'enroll.html'));
     if (p === '/ca.crt' && config.control.caFile) return sendFile(res, rel(config.control.caFile));
     const safe = path.normalize(p).replace(/^(\.\.[/\\])+/, '');
     let file = path.join(WEB, safe);
@@ -251,6 +255,59 @@ async function api(req, res, p, url) {
       log(`Crestron: sending to ${host} failed: ${e.message}`);
       return sendJson(res, 200, { ok: false, error: e.message });
     }
+  }
+  // Crestron auto-enroll: a panel loads a generic bootstrap project once, then shows up here by itself.
+  // The bootstrap frames /enroll, which calls this on a heartbeat to say "I'm alive" and ask what to show.
+  if (p === '/api/crestron/enroll' && m === 'GET') {
+    const token = String(url.searchParams.get('token') || '');
+    const rec = runtime.crestronSeen(token, clientIp(req));
+    if (!rec) return sendJson(res, 200, { ok: true, known: false, station: '', coreName: coreName() });
+    const station = runtime.crestronStationFor(token);
+    const st = station ? (runtime.design.stations || []).find(s => s.id === station) : null;
+    return sendJson(res, 200, { ok: true, known: true, label: rec.label, coreName: coreName(), station, stationName: st ? st.name : '' });
+  }
+  if (p === '/api/crestron/panels' && m === 'GET') return sendJson(res, 200, { panels: runtime.crestronListForUi() });
+  if (p === '/api/crestron/bootstrap' && m === 'GET') {
+    const token = String(url.searchParams.get('token') || '');
+    if (!runtime.crestron[token]) return sendJson(res, 404, { error: 'Unknown panel (add it first).' });
+    const core = cleanCoreUrl(url.searchParams.get('core')) || coreAddresses()[0];
+    const pkg = buildBootstrapCh5z({ coreUrl: core, token });
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${pkg.file}"`, 'Content-Length': pkg.data.length });
+    return res.end(pkg.data);
+  }
+  if (p === '/api/crestron/panels/add' && m === 'POST') {
+    const body = await readBody(req);
+    const host = String(body.host || '').trim();
+    if (host && !/^[A-Za-z0-9.:-]+$/.test(host)) return sendJson(res, 400, { ok: false, error: 'Type the panel\'s IP address or host name.' });
+    const token = newToken();
+    const core = cleanCoreUrl(body.core) || coreAddresses()[0];
+    runtime.crestronAdd(token, { label: String(body.label || '').slice(0, 60) });
+    const download = `/api/crestron/bootstrap?token=${token}&core=${encodeURIComponent(core)}`;
+    if (!host) return sendJson(res, 200, { ok: true, token, download, core }); // download / Toolbox path
+    const pkg = buildBootstrapCh5z({ coreUrl: core, token });
+    try {
+      const r = await sendToPanel({ host, port: Number(body.port) || 22, username: String(body.username || 'admin'), password: String(body.password || ''), file: pkg.file, data: pkg.data, probe: true });
+      if (r.host) { runtime.crestron[token].host = r.host; runtime._crestronSave(); }
+      log(`Crestron: enrolled panel ${token} via ${host} (Core ${core})`);
+      return sendJson(res, 200, { ok: true, token, download, core, file: pkg.file, log: r.log });
+    } catch (e) {
+      log(`Crestron: enrolling ${host} failed: ${e.message}`);
+      return sendJson(res, 200, { ok: false, token, download, core, error: e.message });
+    }
+  }
+  if (p === '/api/crestron/panels/assign' && m === 'POST') {
+    const body = await readBody(req);
+    if (body.station && !(runtime.design.stations || []).some(s => s.id === body.station)) return sendJson(res, 400, { ok: false, error: 'No such station.' });
+    const ok = runtime.crestronAssign(String(body.token || ''), String(body.station || ''));
+    return sendJson(res, ok ? 200 : 404, { ok });
+  }
+  if (p === '/api/crestron/panels/label' && m === 'POST') {
+    const body = await readBody(req);
+    return sendJson(res, 200, { ok: runtime.crestronLabel(String(body.token || ''), body.label) });
+  }
+  if (p === '/api/crestron/panels/forget' && m === 'POST') {
+    const body = await readBody(req);
+    return sendJson(res, 200, { ok: runtime.crestronForget(String(body.token || '')) });
   }
   if (p === '/api/station-pin' && m === 'POST') {
     const body = await readBody(req);

@@ -236,7 +236,7 @@ console.log('Crestron TSW panels (CH5 shell)');
   const outer = unzip(buf), inner = outer['ChurchControl-Booth.ch5'] && unzip(outer['ChurchControl-Booth.ch5']);
   const man = outer['ChurchControl-Booth_manifest.json'] && JSON.parse(outer['ChurchControl-Booth_manifest.json']);
   ok(inner && man && man.projectname === 'ChurchControl-Booth.ch5' && man['sha-256'] === cryptoMod.createHash('sha256').update(outer['ChurchControl-Booth.ch5']).digest('hex'), 'the .ch5z holds the project (.ch5) and a manifest with its SHA-256, as Crestron\'s ch5-cli makes them');
-  ok(inner && String(inner['appui/manifest']) === 'apptype:ch5' && String(inner['index.html']).includes('"url":"http://192.168.51.20:' + HTTP + '/p/Booth"'), 'the project is a CH5 app whose page frames this Core\'s Booth station');
+  ok(inner && String(inner['appui/manifest']) === 'apptype:ch5' && String(inner['index.html']).includes('"url":"http://192.168.51.20:' + HTTP + '/p/Booth?shell=ch5"'), 'the project is a CH5 app whose page frames this Core\'s Booth station');
   ok(!/=>|\bconst\b|\blet\b|`/.test(String(inner['index.html']).split('<script>')[1]), 'the shell\'s script is plain ES5, for old panel firmware');
   // a fake TSW: SSH + SFTP, user admin / secret
   const hostKey = cryptoMod.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'pkcs1', format: 'pem' } }).privateKey;
@@ -269,6 +269,83 @@ console.log('Crestron TSW panels (CH5 shell)');
   const off = await fetch(`${base}/api/crestron/send`, { method: 'POST', body: JSON.stringify({ station: 'Booth', host: '127.0.0.1', port: 1, username: 'admin', password: 'x' }) }).then(x => x.json());
   ok(!off.ok && /SSH|refused|No answer/i.test(off.error), `a panel that isn't answering is reported plainly ("${off.error}")`);
   tsw.close();
+}
+
+console.log('Crestron panels (auto-enroll)');
+{
+  const cryptoMod = await import('node:crypto');
+  const zlibMod = await import('node:zlib');
+  const unzip = buf => {
+    const out = {}; let e = buf.length - 22;
+    while (buf.readUInt32LE(e) !== 0x06054b50) e--;
+    let off = buf.readUInt32LE(e + 16);
+    for (let i = 0; i < buf.readUInt16LE(e + 10); i++) {
+      const method = buf.readUInt16LE(off + 10), csize = buf.readUInt32LE(off + 20), nlen = buf.readUInt16LE(off + 28), xlen = buf.readUInt16LE(off + 30), clen = buf.readUInt16LE(off + 32), loc = buf.readUInt32LE(off + 42);
+      const name = buf.toString('utf8', off + 46, off + 46 + nlen);
+      const start = loc + 30 + buf.readUInt16LE(loc + 26) + buf.readUInt16LE(loc + 28);
+      out[name] = method === 8 ? zlibMod.inflateRawSync(buf.subarray(start, start + csize)) : Buffer.from(buf.subarray(start, start + csize));
+      off += 46 + nlen + xlen + clen;
+    }
+    return out;
+  };
+  const listPanels = () => fetch(`${base}/api/crestron/panels`).then(r => r.json()).then(j => j.panels);
+  const enroll = token => fetch(`${base}/api/crestron/enroll?token=${token}`).then(r => r.json());
+
+  // Add a panel the "download / load by hand" way (no SSH): the Core mints a token for it.
+  const added = await fetch(`${base}/api/crestron/panels/add`, { method: 'POST', body: JSON.stringify({ label: 'Lobby TSW', core: 'http://192.168.51.20' }) }).then(r => r.json());
+  ok(added.ok && /^[0-9a-f]{16}$/.test(added.token) && added.download.includes(added.token), 'adding a panel mints a token and a bootstrap download link');
+  const token = added.token;
+  ok((await listPanels()).some(p => p.token === token && p.label === 'Lobby TSW' && !p.online && !p.station), 'the new panel is listed, offline and unassigned');
+
+  const bz = await fetch(`${base}/api/crestron/bootstrap?token=${token}&core=192.168.51.20`);
+  const boot = Buffer.from(await bz.arrayBuffer());
+  const bInner = unzip(boot)[`ChurchControl-Panel-${token}.ch5`];
+  ok(bz.status === 200 && /filename="ChurchControl-Panel-/.test(bz.headers.get('content-disposition')) && bInner, 'the bootstrap .ch5z downloads as a CH5 project');
+  ok(String(unzip(bInner)['index.html']).includes(`/enroll?token=${token}`), 'the bootstrap frames the Core\'s enrollment page for this panel (no station baked in)');
+
+  ok((await enroll('deadbeefdeadbeef')).known === false, 'a panel the Core doesn\'t know enrolls as unknown (set it up first)');
+  const h1 = await enroll(token);
+  ok(h1.known && h1.station === '' && h1.label === 'Lobby TSW', 'our panel\'s heartbeat says it\'s known but not yet assigned to a station');
+  ok((await listPanels()).find(p => p.token === token).online, 'after a heartbeat the panel shows online');
+
+  const badAssign = await fetch(`${base}/api/crestron/panels/assign`, { method: 'POST', body: JSON.stringify({ token, station: 'Nope' }) }).then(r => r.json());
+  ok(!badAssign.ok, 'you can\'t assign a panel to a station that doesn\'t exist');
+  ok((await fetch(`${base}/api/crestron/panels/assign`, { method: 'POST', body: JSON.stringify({ token, station: 'Booth' }) }).then(r => r.json())).ok, 'assign the panel to the Booth station');
+  const h2 = await enroll(token);
+  ok(h2.station === 'Booth' && h2.stationName === 'Sound booth', 'now the panel\'s heartbeat tells it to show the Booth station (switched live, no re-load)');
+
+  ok((await fetch(`${base}/api/crestron/panels/label`, { method: 'POST', body: JSON.stringify({ token, label: 'Narthex' }) }).then(r => r.json())).ok && (await enroll(token)).label === 'Narthex', 'renaming the panel sticks');
+
+  ok((await fetch(`${base}/api/crestron/panels/forget`, { method: 'POST', body: JSON.stringify({ token }) }).then(r => r.json())).ok, 'forget the panel');
+  ok((await enroll(token)).known === false && !(await listPanels()).some(p => p.token === token), 'a forgotten panel is gone and enrolls as unknown again');
+
+  // Add a panel over the network (SSH): a fake TSW that also answers `hostname`.
+  const hostKey = cryptoMod.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'pkcs1', format: 'pem' } }).privateKey;
+  const ssh2mod = await import('ssh2'); const { Server: SshServer, utils: sshUtils } = ssh2mod.default || ssh2mod;
+  const STATUS = sshUtils.sftp.STATUS_CODE;
+  const panel = { files: {} };
+  const tsw = new SshServer({ hostKeys: [hostKey] }, client => {
+    client.on('authentication', ctx => (ctx.method === 'password' && ctx.username === 'admin' && ctx.password === 'secret' ? ctx.accept() : ctx.reject(['password'])));
+    client.on('session', accept => {
+      const session = accept();
+      session.on('exec', (acc, _r, info) => { const st = acc(); st.write(/hostname/.test(info.command) ? 'tsw-lobby\r\n' : 'Project load started\r\n'); st.exit(0); st.end(); });
+      session.on('sftp', acc => {
+        const sftp = acc(); const open = new Map(); let next = 0;
+        sftp.on('MKDIR', id => sftp.status(id, STATUS.OK));
+        sftp.on('OPEN', (id, path) => { const h = Buffer.alloc(4); h.writeUInt32BE(next, 0); open.set(next++, { path, chunks: [] }); sftp.handle(id, h); });
+        sftp.on('WRITE', (id, handle, _o, data) => { open.get(handle.readUInt32BE(0)).chunks.push(Buffer.from(data)); sftp.status(id, STATUS.OK); });
+        sftp.on('FSTAT', id => sftp.attrs(id, { mode: 0o100644, size: 0, uid: 0, gid: 0, atime: 0, mtime: 0 }));
+        sftp.on('CLOSE', (id, handle) => { const f = open.get(handle.readUInt32BE(0)); if (f) panel.files[f.path] = Buffer.concat(f.chunks); sftp.status(id, STATUS.OK); });
+      });
+    });
+  });
+  await new Promise(res => tsw.listen(0, '127.0.0.1', res));
+  const net = await fetch(`${base}/api/crestron/panels/add`, { method: 'POST', body: JSON.stringify({ label: 'over the wire', host: '127.0.0.1', port: tsw.address().port, username: 'admin', password: 'secret', core: 'http://192.168.51.20' }) }).then(r => r.json());
+  const upKey = Object.keys(panel.files).find(k => k.startsWith('display/ChurchControl-Panel-'));
+  ok(net.ok && upKey && unzip(panel.files[upKey])[`ChurchControl-Panel-${net.token}.ch5`], 'Add over the network sends the bootstrap to the panel over SSH');
+  ok((await listPanels()).find(p => p.token === net.token).host === 'tsw-lobby', 'the Core reads the panel\'s host name while it\'s connected, to label it');
+  tsw.close();
+  await fetch(`${base}/api/crestron/panels/forget`, { method: 'POST', body: JSON.stringify({ token: net.token }) });
 }
 
 console.log('System mute');

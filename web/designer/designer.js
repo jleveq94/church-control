@@ -713,11 +713,101 @@ function renderStations(main) {
     design.stations.push({ id: `Station${n}`, name: `Station ${n}`, panelId: design.panels[0]?.id || '', pin: '', idleSeconds: 0, idlePage: '' });
     markDirty(); render();
   } }, '+ Add station'));
+  // Crestron panels that have enrolled themselves (loaded the bootstrap once; now they show up here).
+  pad.append(h('h3', { style: { marginTop: '22px' } }, 'Crestron panels'),
+    h('div', { class: 'muted', style: { marginBottom: '8px' } },
+      'Load a TSW panel once with a bootstrap project, and from then on it appears here whenever it\u2019s on. Pick which station it shows \u2014 you never reload the panel to change it. (Prefer a fixed station per panel instead? Use ', h('b', {}, 'Crestron\u2026'), ' on a station row above.)'),
+    h('button', { class: 'primary small', onclick: () => crestronAddDialog() }, '+ Add a Crestron panel'));
+  const panelsBox = h('div', { style: { marginTop: '10px' } });
+  pad.append(panelsBox);
+  renderCrestronPanels(panelsBox);
+
   pad.append(h('h3', {}, 'Setting up screens'),
     h('div', { class: 'note' }, h('b', {}, 'iPad: '), 'open the station URL in Safari → Share → Add to Home Screen, then lock it with Guided Access (Settings → Accessibility → Guided Access). Turn Auto-Lock off.'),
-    h('div', { class: 'note' }, h('b', {}, 'Crestron TSW panels (TSW-760, 770, 1060, 1070…): '), 'click ', h('b', {}, 'Crestron…'), ' on a station. The Core builds a small CH5 project for it that shows the station full screen and reconnects by itself. Send it straight to the panel over the network, or download the .ch5z and load it with Crestron Toolbox.'),
+    h('div', { class: 'note' }, h('b', {}, 'Crestron TSW panels (TSW-760, 770, 1060, 1070…): '), 'two ways. For a panel that always shows one station, click ', h('b', {}, 'Crestron…'), ' on its station row. For panels you want to set up from here, use ', h('b', {}, 'Add a Crestron panel'), ' — load the bootstrap once, then assign it to a station. Either way the project frames the station full screen and reconnects by itself.'),
     h('div', { class: 'note' }, h('b', {}, 'Logic: '), 'every station is also a component with online, clients, touch and page controls. Set ', h('code', {}, '<Station>.page'), ' from logic or a button to change what a screen shows.'));
   main.append(h('div', { class: 'col fill' }, pad));
+}
+
+let crestronPoll = null;
+// The enrolled-panels table, refreshed every few seconds from the Core while the Stations tab is open.
+function renderCrestronPanels(box) {
+  if (crestronPoll) { clearInterval(crestronPoll); crestronPoll = null; }
+  const ago = ms => { if (!ms) return '—'; const s = Math.round((Date.now() - ms) / 1000); return s < 5 ? 'now' : s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`; };
+  const post = (path, body) => fetch(`/api/crestron/panels/${path}`, { method: 'POST', body: JSON.stringify(body) }).then(r => r.json());
+  const refresh = () => {
+    if (!document.body.contains(box)) { clearInterval(crestronPoll); crestronPoll = null; return; }
+    if (box.contains(document.activeElement)) return; // don't yank a control out from under the user
+    fetch('/api/crestron/panels').then(r => r.json()).then(({ panels }) => {
+      box.innerHTML = '';
+      if (!panels.length) { box.append(h('div', { class: 'muted' }, 'No Crestron panels yet. Click ', h('b', {}, '+ Add a Crestron panel'), ' to load one.')); return; }
+      const t = h('table', { class: 't' }, h('tr', {}, ['', 'Name', 'Where', 'Seen', 'Shows station', ''].map(x => h('th', {}, x))));
+      for (const pnl of panels) {
+        const name = h('input', { value: pnl.label, style: { width: '160px' }, onchange: e => post('label', { token: pnl.token, label: e.target.value }) });
+        const assign = h('select', { onchange: e => post('assign', { token: pnl.token, station: e.target.value }).then(r => { if (r.error) toast(r.error, true); }) },
+          h('option', { value: '' }, 'Not assigned yet'),
+          design.stations.map(s => h('option', { value: s.id, selected: s.id === pnl.station }, `${s.name} (${s.id})`)));
+        t.append(h('tr', {},
+          h('td', {}, h('span', { class: `dot ${pnl.online ? 'ok' : ''}`, title: pnl.online ? 'On and connected' : 'Not connected now' })),
+          h('td', {}, name),
+          h('td', {}, h('span', { class: 'muted' }, pnl.ip || pnl.host || '—')),
+          h('td', {}, h('span', { class: 'muted', title: pnl.token }, ago(pnl.lastSeen))),
+          h('td', {}, assign),
+          h('td', {}, h('button', { class: 'ghost small danger', title: 'Forget this panel', onclick: () => { if (confirm(`Forget "${pnl.label}"? The panel keeps running until you load something else on it, but it won\u2019t show here.`)) post('forget', { token: pnl.token }).then(refresh); } }, '✕'))));
+      }
+      box.append(t);
+    }).catch(() => {});
+  };
+  setTimeout(refresh, 0); // after this render has attached the box to the page
+  crestronPoll = setInterval(refresh, 4000);
+}
+
+// Add a Crestron panel: send the bootstrap over the network, or download it to load with Toolbox.
+function crestronAddDialog() {
+  const coreSel = h('select', {}, h('option', { value: '' }, 'Finding this Core\u2019s addresses\u2026'));
+  fetch('/api/crestron/addresses').then(r => r.json()).then(a => {
+    coreSel.innerHTML = '';
+    for (const u of a.addresses) coreSel.append(h('option', { value: u, selected: u === a.suggested }, u));
+  }).catch(() => { coreSel.innerHTML = ''; coreSel.append(h('option', { value: '' }, 'This Core')); });
+  const inp = (v, attrs = {}) => h('input', { value: v ?? '', ...attrs });
+  const label = inp('New panel', { placeholder: 'e.g. Lobby TSW' });
+  const host = inp('', { placeholder: '192.168.1.50' });
+  const user = inp('admin');
+  const pass = inp('', { type: 'password', placeholder: 'not saved' });
+  const port = inp('22', { type: 'number', style: { width: '80px' } });
+  const out = h('div', { class: 'muted', style: { marginTop: '8px', whiteSpace: 'pre-line' } });
+  const go = h('button', { class: 'primary', onclick: async () => {
+    if (!host.value.trim()) { host.focus(); return; }
+    go.disabled = true; out.style.color = ''; out.textContent = `Sending the bootstrap to ${host.value.trim()}\u2026`;
+    try {
+      const r = await post({ label: label.value, host: host.value.trim(), username: user.value.trim() || 'admin', password: pass.value, port: Number(port.value) || 22, core: coreSel.value });
+      out.style.color = r.ok ? '' : 'var(--bad, #c0392b)';
+      out.textContent = r.ok ? 'Loaded. When the panel finishes restarting it appears in the list below; assign it to a station there.' : r.error;
+      if (r.ok) setTimeout(close, 1200);
+    } catch (e) { out.style.color = 'var(--bad, #c0392b)'; out.textContent = `Couldn't reach the Core: ${e.message}`; }
+    go.disabled = false;
+  } }, 'Send to panel');
+  const dl = h('a', { class: 'ghost-btn', target: '_blank' }, 'Download bootstrap .ch5z');
+  const post = body => fetch('/api/crestron/panels/add', { method: 'POST', body: JSON.stringify(body) }).then(r => r.json());
+  const download = async () => {
+    const r = await post({ label: label.value, core: coreSel.value });
+    if (r.download) { dl.href = r.download; dl.click(); out.style.color = ''; out.textContent = 'Downloaded. Load it with Crestron Toolbox (Send to panel) or a USB stick. It appears below once it\u2019s on.'; }
+  };
+  const body = h('div', { style: { maxWidth: '640px' } },
+    h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'This loads a one-time bootstrap project onto a TSW panel. After that the panel shows up in the list whenever it powers on, and you choose which station it shows \u2014 no need to send it anything again.'),
+    field('Panel name (yours to pick)', label),
+    field('The panel reaches this Core at', coreSel, 'Use the control port (NIC 1) address. A fixed IP or DNS name is safest.'),
+    h('h3', {}, 'Send over the network'),
+    h('div', { class: 'row' }, field('Panel IP address', host), field('Port', port), field('Panel user', user), field('Password', pass)),
+    h('div', {}, go), out,
+    h('h3', {}, 'Or load it by hand'),
+    h('div', {}, h('button', { class: 'ghost small', onclick: download }, 'Make bootstrap\u2026'), ' ', dl, h('span', { class: 'muted', style: { marginLeft: '8px' } }, 'for Crestron Toolbox or a USB stick.')),
+    h('h3', {}, 'First time on a panel'),
+    h('ol', { class: 'muted', style: { paddingLeft: '18px', lineHeight: 1.5 } },
+      h('li', {}, 'Finish the panel\u2019s setup screen (new firmware makes you create an admin user) and give it a fixed IP.'),
+      h('li', {}, 'Make sure SSH is on (Setup \u2192 Network, or ', h('code', {}, 'ssh on'), ' from Toolbox\u2019s Text Console). Sending uses SSH/SFTP on port 22.'),
+      h('li', {}, 'Set the panel\u2019s application mode to a user project (not Zoom/Teams).')));
+  const close = dialog(h, 'Add a Crestron panel', body, () => render());
 }
 
 // Crestron TSW: build the CH5 shell for a station and send it to the panel
