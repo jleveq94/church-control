@@ -3,7 +3,7 @@
 // filter, gate and compressor curves with live meters, knobs and faders.
 //
 // ctx: { comp, values, send(msg) }. Values arrive through elements with data-livein + cc_set (see designer.js).
-import { dspControls, EQ_TYPES } from '/shared/dsp-schema.js';
+import { dspControls, EQ_TYPES, pinLabel } from '/shared/dsp-schema.js';
 
 // ---------- small helpers ----------
 function h(tag, attrs = {}, ...kids) {
@@ -453,14 +453,26 @@ const EDITORS = {
     B.watch('delay', v => { ft.textContent = `≈ ${(Number(v) * 1.125).toFixed(1)} ft · ${(Number(v) * 0.343).toFixed(2)} m of air`; });
     return h('div', { class: 'ed-grid one' }, section('Delay', C.delay, row(sw(B, 'bypass', 'IN', { invert: true, color: C.delay }), knob(B, 'delay', 'Delay (ms)', C.delay)), ft));
   },
-  gain(B) {
-    return h('div', { class: 'ed-grid one' }, section('Gain', C.out, row(fader(B, 'gain', { height: 240, muteName: 'mute' }), h('div', { class: 'kcol' }, sw(B, 'invert', 'Ø', { color: C.input, cls: 'big' }), h('div', { class: 'kn-label' }, 'Polarity')))));
+  gain(B, comp) {
+    const ramp = B.spec('increase');
+    const hold = (name, label) => {
+      const b = h('button', { class: 'gc-big small', title: 'Click for one step; hold to ramp' }, label);
+      const up = () => { b.classList.remove('on'); B.set(name, false); };
+      b.addEventListener('pointerdown', e => { b.setPointerCapture?.(e.pointerId); b.classList.add('on'); B.set(name, true); });
+      b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
+      return b;
+    };
+    const rampCol = ramp ? h('div', { class: 'kcol', style: { gap: '8px' } },
+      hold('increase', '▲ Increase'), hold('decrease', '▼ Decrease'),
+      knob(B, 'holdoff', 'Hold Off', C.out), knob(B, 'time', 'Time', C.out),
+      B.spec('step') ? h('div', { class: 'kn-label' }, 'Step ', (() => { const v = h('strong', {}, '0'); B.watch('step', x => { v.textContent = `${x ?? 0} / ${B.spec('step').max}`; }); return v; })()) : null) : null;
+    return h('div', { class: 'ed-grid one' }, section('Gain', C.out, row(fader(B, 'gain', { height: 240, muteName: 'mute' }), h('div', { class: 'kcol' }, sw(B, 'invert', 'Ø', { color: C.input, cls: 'big' }), h('div', { class: 'kn-label' }, 'Polarity')), rampCol)));
   },
   input(B, comp) { return ioStrips(B, comp, 'Dante inputs', 'Dante in'); },
   output(B, comp) { return ioStrips(B, comp, 'Dante outputs', 'Dante out'); },
   automix(B, comp) {
     const n = Number(comp.config?.channels) || 4;
-    const strips = Array.from({ length: n }, (_, i) => h('div', { class: 'strip' }, h('div', { class: 'strip-name' }, `Mic ${i + 1}`),
+    const strips = Array.from({ length: n }, (_, i) => h('div', { class: 'strip' }, h('div', { class: 'strip-name' }, pinLabel(comp.config, 'in', i + 1, `Mic ${i + 1}`)),
       h('div', { style: { display: 'flex', gap: '6px', alignItems: 'flex-end' } }, fader(B, `channel.${i + 1}.gain`, { height: 200, muteName: `channel.${i + 1}.mute` }), grMeter(B, `channel.${i + 1}.gr`, { height: 200 }))));
     strips.push(h('div', { class: 'strip master' }, h('div', { class: 'strip-name' }, 'Mix'), fader(B, 'gain', { height: 200, muteName: 'mute' })));
     return h('div', { class: 'ed-grid one' }, section('Gain-sharing automixer', C.eq, h('div', { class: 'kn-label', style: { margin: '-4px 0 8px' } }, 'The mic being spoken into stays up; the others come down. GR shows how far each mic is turned down right now.'), h('div', { class: 'strips' }, strips)));
@@ -470,21 +482,21 @@ const EDITORS = {
     const view = mixerView.get(comp.id) || (outs <= 8 && ins <= 32 ? 'console' : 'grid');
     const holder = h('div');
     const tabs = h('div', { class: 'view-tabs' }, ['console', 'grid'].map(v => h('button', { class: `sw tiny${v === view ? ' on' : ''}`, title: v === 'console' ? 'Channel strips with a send to each output, like a mixing desk' : 'Every input × output crosspoint in one grid', onclick: () => { mixerView.set(comp.id, v); const nb = EDITORS.mixer(B, comp); holder.closest('.ed-grid')?.replaceWith(nb); } }, v === 'console' ? 'Console' : 'Crosspoints')));
-    const outStrips = Array.from({ length: outs }, (_, o) => h('div', { class: 'strip master' }, h('div', { class: 'strip-name' }, `Out ${o + 1}`), fader(B, `output.${o + 1}.gain`, { height: 200, meterName: `output.${o + 1}.level`, muteName: `output.${o + 1}.mute` })));
+    const outStrips = Array.from({ length: outs }, (_, o) => h('div', { class: 'strip master' }, h('div', { class: 'strip-name' }, pinLabel(comp.config, 'out', o + 1, `Out ${o + 1}`)), fader(B, `output.${o + 1}.gain`, { height: 200, meterName: `output.${o + 1}.level`, muteName: `output.${o + 1}.mute` })));
     if (view === 'console') {
       const strips = [];
       for (let i = 1; i <= ins; i++) {
         const sends = h('div', { class: 'mx-sends' }, Array.from({ length: outs }, (_, o) => sendBar(B, `crosspoint.${i}.${o + 1}.gain`, `crosspoint.${i}.${o + 1}.on`, `→${o + 1}`)));
-        strips.push(h('div', { class: 'strip' }, h('div', { class: 'strip-name' }, `In ${i}`), sends, fader(B, `input.${i}.gain`, { height: 170, muteName: `input.${i}.mute` })));
+        strips.push(h('div', { class: 'strip' }, h('div', { class: 'strip-name' }, pinLabel(comp.config, 'in', i, `In ${i}`)), sends, fader(B, `input.${i}.gain`, { height: 170, muteName: `input.${i}.mute` })));
       }
       holder.append(h('div', { class: 'console' }, h('div', { class: 'console-ins' }, strips), h('div', { class: 'console-outs' }, outStrips)));
       return h('div', { class: 'ed-grid one' }, section('Mixer', C.eq, h('div', { class: 'sec-head-right' }, tabs),
         h('div', { class: 'kn-label', style: { textAlign: 'left', margin: '-2px 0 8px' } }, 'Each input strip has a send to every output: click a send to turn it on, drag sideways to set its level, double-click for 0 dB.'), holder));
     }
     const grid = h('table', { class: 'mx' });
-    grid.append(h('tr', {}, h('th', {}), h('th', {}), Array.from({ length: outs }, (_, o) => h('th', {}, `Out ${o + 1}`))));
+    grid.append(h('tr', {}, h('th', {}), h('th', {}), Array.from({ length: outs }, (_, o) => h('th', {}, pinLabel(comp.config, 'out', o + 1, `Out ${o + 1}`)))));
     for (let i = 1; i <= ins; i++) {
-      const tr = h('tr', {}, h('th', {}, `In ${i}`), h('td', { class: 'mx-in' }, knob(B, `input.${i}.gain`, '', C.input), sw(B, `input.${i}.mute`, 'M', { color: '#f85149', cls: 'tiny' })));
+      const tr = h('tr', {}, h('th', {}, pinLabel(comp.config, 'in', i, `In ${i}`)), h('td', { class: 'mx-in' }, knob(B, `input.${i}.gain`, '', C.input), sw(B, `input.${i}.mute`, 'M', { color: '#f85149', cls: 'tiny' })));
       for (let o = 1; o <= outs; o++) tr.append(crossCell(B, `crosspoint.${i}.${o}.gain`, `crosspoint.${i}.${o}.on`));
       grid.append(tr);
     }
@@ -493,9 +505,27 @@ const EDITORS = {
   },
   router(B, comp) {
     const ins = Number(comp.config?.channels) || 4, outs = Number(comp.config?.outputs) || 1;
-    const grid = h('table', { class: 'mx' }, h('tr', {}, h('th', {}), Array.from({ length: ins + 1 }, (_, i) => h('th', {}, i ? `In ${i}` : 'None'))));
+    const style = comp.config?.selection || 'buttons'; // Q-SYS "Selection Controls"
+    const inName = i => (i ? pinLabel(comp.config, 'in', i, `In ${i}`) : 'None');
+    if (style === 'combo' || style === 'knob') {
+      const rows = Array.from({ length: outs }, (_, k) => {
+        const o = k + 1, name = `select.${o}`;
+        let ctl;
+        if (style === 'combo') {
+          ctl = h('select', { class: 'rt-combo', onchange: e => B.set(name, Number(e.target.value)) }, Array.from({ length: ins + 1 }, (_, i) => h('option', { value: i }, inName(i))));
+          B.watch(name, v => { ctl.value = String(Number(v) || 0); });
+        } else {
+          const label = h('div', { class: 'kn-label' });
+          B.watch(name, v => { label.textContent = inName(Number(v) || 0); });
+          ctl = h('div', { class: 'kcol' }, knob(B, name, '', C.eq), label);
+        }
+        return h('div', { class: style === 'combo' ? 'rt-row' : 'kcol' }, h('div', { class: 'strip-name' }, pinLabel(comp.config, 'out', o, `Out ${o}`)), ctl);
+      });
+      return h('div', { class: 'ed-grid one' }, section('Router', C.eq, h('div', { class: style === 'combo' ? 'rt-list' : 'krow' }, rows)));
+    }
+    const grid = h('table', { class: 'mx' }, h('tr', {}, h('th', {}), Array.from({ length: ins + 1 }, (_, i) => h('th', {}, inName(i)))));
     for (let o = 1; o <= outs; o++) {
-      const tr = h('tr', {}, h('th', {}, `Out ${o}`));
+      const tr = h('tr', {}, h('th', {}, pinLabel(comp.config, 'out', o, `Out ${o}`)));
       for (let i = 0; i <= ins; i++) {
         const cell = h('td', { class: 'mx-x' });
         B.watch(`select.${o}`, v => cell.classList.toggle('on', Number(v) === i));
@@ -519,7 +549,7 @@ const EDITORS = {
 function ioStrips(B, comp, title, pre) {
   const n = Number(comp.config?.channels) || 8, first = Number(comp.config?.first) || 1;
   return h('div', { class: 'ed-grid one' }, section(title, C.input, h('div', { class: 'strips' }, Array.from({ length: n }, (_, i) => h('div', { class: 'strip' },
-    h('div', { class: 'strip-name' }, `${pre} ${first + i}`), fader(B, `gain.${i + 1}`, { height: 180, meterName: `meter.${i + 1}`, muteName: `mute.${i + 1}` }), sw(B, `invert.${i + 1}`, 'Ø', { color: C.input, cls: 'tiny' }))))));
+    h('div', { class: 'strip-name' }, pinLabel(comp.config, comp.type === 'dsp-input' ? 'out' : 'in', i + 1, `${pre} ${first + i}`)), fader(B, `gain.${i + 1}`, { height: 180, meterName: `meter.${i + 1}`, muteName: `mute.${i + 1}` }), sw(B, `invert.${i + 1}`, 'Ø', { color: C.input, cls: 'tiny' }))))));
 }
 
 // Build the editor for a DSP component. Returns null for kinds without a console view.

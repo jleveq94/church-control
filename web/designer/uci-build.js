@@ -30,7 +30,9 @@ function buttonStyle(k) {
 export function elementsForControl(compId, compLabel, k, opts = {}) {
   const bind = `${compId}.${k.name}`, title = opts.title ?? controlTitle(compLabel, k);
   if (k.type === 'trigger') return group([mk('button', 0, 0, 160, 72, { bind, label: title, mode: 'trigger' })]);
-  if (k.type === 'bool' && k.mode !== 'r') return group([mk('button', 0, 0, 160, 72, { bind, label: title, mode: 'toggle', style: buttonStyle(k) })]);
+  // Gain ramp Increase / Decrease work while held, so they become momentary buttons.
+  const held = /(^|\.)(increase|decrease)$/.test(k.name);
+  if (k.type === 'bool' && k.mode !== 'r') return group([mk('button', 0, 0, 160, 72, { bind, label: held ? (k.name.endsWith('increase') ? '▲ Volume up' : '▼ Volume down') : title, mode: held ? 'momentary' : 'toggle', style: buttonStyle(k) })]);
   if (k.type === 'bool') return group([mk('led', 0, 8, 32, 32, { bind }), mk('label', 44, 0, 220, 48, { label: title, style: { align: 'left', fontSize: 18 } })]);
   if (isDbLevel(k) && !opts.horizontal) return group([mk('fader', 0, 0, 110, 320, { bind, label: title, orientation: 'vertical' })]);
   if (isLevel(k)) return group([mk('label', 0, 0, 420, 36, { label: title, style: { align: 'left', fontSize: 18 } }), mk('fader', 0, 40, 420, 64, { bind, orientation: 'horizontal' })]);

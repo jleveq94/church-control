@@ -14,6 +14,7 @@ import { DSP_DRIVERS } from './drivers/dsp.js';
 import { holdDriver } from './emulator.js';
 import * as globalcache from './drivers/globalcache.js';
 import { dspPins, dspGraphBlock, engineValue } from '../web/shared/dsp-schema.js';
+import { syncFlags, flagReport } from '../web/shared/flags.js';
 
 export const DRIVERS = { custom, 'tcp-device': tcp, globalcache, 'snapshot-bank': snapshot, logic, ...DSP_DRIVERS, 'qsys-core': qsys };
 const PERSIST = new Set(['custom', 'logic', 'snapshot-bank']);
@@ -62,7 +63,7 @@ export class Runtime {
     for (const comp of this.engine.components.values()) {
       if (!comp.driver?.audio) continue;
       for (const [name, spec] of comp.driver.specs) {
-        if (spec.mode === 'r') continue;
+        if (spec.mode === 'r' || spec.local) continue;
         const m = comp.controls.get(name);
         if (m) items.push([comp.id, name, engineValue(spec, m.value)]);
       }
@@ -155,6 +156,9 @@ export class Runtime {
       const comp = this.engine.components.get(a.split('.')[0]);
       return comp?.driver?.dynamic && !comp.driver?.status?.().online; // device whose controls appear once it connects
     };
+    for (const r of flagReport(this.design).values()) {
+      if (r.error) w.push(`Flag "${r.flag.name}" on ${r.flag.id} (${r.flag.side === 'out' ? 'output' : 'input'} ${r.flag.kind === 'audio' ? Number(r.flag.key) + 1 : r.flag.key}): ${r.error}`);
+    }
     for (const wire of this.design.wires || []) {
       if (!has(wire.from) && !devicePending(wire.from)) w.push(`Wire source not found: ${wire.from}`);
       if (!has(wire.to) && !devicePending(wire.to)) w.push(`Wire destination not found: ${wire.to}`);
@@ -186,11 +190,15 @@ export class Runtime {
 
   async deploy(newDesign) {
     if (newDesign) {
+      // Flags (signal names) become wires here too, so a design sent by any client connects the same way.
+      newDesign.audioWires ||= []; newDesign.wires ||= [];
+      syncFlags(newDesign);
       const errors = this.validate(newDesign);
       if (errors.length) return { ok: false, errors };
       this.persistIfDirty(true);
       this.design = newDesign;
       this.design.version = (Number(this.design.version) || 0) + 1;
+      this.design.deployedAt = new Date().toISOString();
       this._writeJson(this.designFile, this.design);
     }
     for (const d of this.drivers) { try { d.stop(); } catch (e) { this.log('stop error', e.message); } }

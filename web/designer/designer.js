@@ -2,6 +2,9 @@
 import { Live } from '/shared/live.js';
 import { DSP_KINDS, dspPins, dspConfig } from '/shared/dsp-schema.js';
 import { renderSchematic, refreshSchematic } from './schematic.js';
+import { openPicker } from './picker.js';
+import { dialog } from './properties.js';
+import { syncFlags } from '/shared/flags.js';
 import { renderBlocks, blockConfigEditor, pickAndImport, dropTarget } from './blocks-ui.js';
 import { renderEmulator, designFileButtons } from './emulator-ui.js';
 import { renderPanels, panelCanvasNodes, addComponentToPanel } from './panel-editor.js';
@@ -31,8 +34,32 @@ function toast(msg, err = false, ms = 3500) {
 // ---------- state ----------
 let design = null, live = [], values = {}, drivers = [], dirty = false, tab = 'schematic', info = { emulate: false };
 let selComp = null;
+let baseVersion = null;   // the Core's design version this edit started from
+let deploying = false;
 
-function markDirty() { dirty = true; $('#deployBtn').classList.add('dirty'); }
+// ---------- unsaved work (kept in this browser until you Save to Core or Load from Core) ----------
+const DRAFT_KEY = `cc-draft:${location.host}`;
+let draftTimer = 0;
+function writeDraft() { clearTimeout(draftTimer); draftTimer = 0; try { design.name = $('#designName').value || design.name; localStorage.setItem(DRAFT_KEY, JSON.stringify({ design, baseVersion, savedAt: Date.now() })); } catch {} }
+function saveDraft() { clearTimeout(draftTimer); draftTimer = setTimeout(writeDraft, 400); }
+function clearDraft() { clearTimeout(draftTimer); try { localStorage.removeItem(DRAFT_KEY); } catch {} }
+function readDraft() { try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch { return null; } }
+function setDirty(v) {
+  dirty = v;
+  $('#deployBtn').classList.toggle('dirty', v);
+  const st = $('#coreState');
+  if (st) { st.textContent = v ? 'Unsaved changes' : (baseVersion ? `In sync with Core · v${baseVersion}` : ''); st.classList.toggle('dirty', v); st.title = v ? 'Your changes are kept in this browser. Save to Core & Run (F5) runs them; Load from Core (F8) throws them away.' : 'The designer shows the design running on the Core.'; }
+}
+function normalize(d) {
+  d.components ||= []; d.wires ||= []; d.audioWires ||= []; d.panels ||= []; d.stations ||= [];
+  if (!Array.isArray(d.schematicPages) || !d.schematicPages.length) d.schematicPages = [{ id: 'p1', name: 'Page 1' }];
+  syncFlags(d);
+  return d;
+}
+const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(t).toLocaleString(); };
+
+// Every change goes through here: flags (signal names) are turned back into wires first.
+function markDirty() { if (design) syncFlags(design); setDirty(true); saveDraft(); }
 function compDef(id) { return design.components.find(c => c.id === id); }
 function liveComp(id) { return live.find(c => c.id === id); }
 
@@ -53,10 +80,91 @@ async function loadAll() {
     fetch('/api/drivers').then(r => r.json()),
     fetch('/api/live').then(r => r.json()),
   ]);
-  design.components ||= []; design.wires ||= []; design.audioWires ||= []; design.panels ||= []; design.stations ||= [];
+  normalize(design);
+  baseVersion = design.version ?? null;
+  // Unsaved edits from last time? Offer them back, like reopening a design file.
+  const draft = readDraft();
+  let restored = false;
+  if (draft?.design) {
+    if (draft.baseVersion === baseVersion) restored = true;
+    else restored = confirm(`You have unsaved changes from ${ago(draft.savedAt)}, made to version ${draft.baseVersion ?? '—'} of the design. The Core has since been given version ${baseVersion ?? '—'}${design.deployedAt ? ` (${new Date(design.deployedAt).toLocaleString()})` : ''}.\n\nOK: keep editing your changes (saving them to the Core will replace its newer design).\nCancel: throw them away and load the design running on the Core.`);
+    if (restored) { design = normalize(draft.design); baseVersion = draft.baseVersion ?? baseVersion; }
+    else clearDraft();
+  }
   $('#designName').value = design.name || '';
+  setDirty(restored);
+  if (restored) toast(`Restored your unsaved changes from ${ago(draft.savedAt)}. Save to Core & Run (F5) to run them, or Load from Core (F8) to throw them away.`, false, 7000);
   refreshLists();
   render();
+}
+
+// Q-SYS "Load from Core & Connect": throw away local edits and open the design the Core is running.
+// File > Load from Core & Connect (F8): like Q-SYS, a list of Cores with their status and the design
+// each runs; pick one and load its design. This server is the one Core.
+async function loadFromCore() {
+  const [core, about] = await Promise.all([fetch('/api/design').then(r => r.json()).catch(() => null), fetch('/api/info').then(r => r.json()).catch(() => null)]);
+  const ok = !!core && Array.isArray(core.components);
+  const name = values['Core.name']?.v || 'This Mac mini';
+  const status = !core ? ['err', 'Error', 'Designer can\'t reach this Core on the network.'] : !ok ? ['err', 'Error', 'The Core isn\'t running a design.'] : ['ok', about?.emulate ? 'Available (emulating)' : 'Available', 'The Core is online.'];
+  let close;
+  const load = async () => {
+    close();
+    design = normalize(core); baseVersion = core.version ?? null;
+    clearDraft();
+    $('#designName').value = design.name || '';
+    setDirty(false);
+    await refreshLive();
+    render();
+    toast(`Loaded "${design.name || 'Untitled design'}" (version ${baseVersion ?? '—'}) from the Core.`);
+  };
+  const row = h('tr', { class: 'lc-row sel', title: status[2], ondblclick: () => ok && load() },
+    h('td', {}, h('span', { class: `lc-dot ${status[0]}` }), status[1]),
+    h('td', {}, h('strong', {}, name), h('div', { class: 'muted' }, location.host)),
+    h('td', {}, ok ? core.name || 'Untitled design' : '—'),
+    h('td', {}, ok ? `v${core.version ?? '—'}` : '—'),
+    h('td', {}, ok && core.deployedAt ? new Date(core.deployedAt).toLocaleString() : '—'),
+    h('td', {}, 'LAN / Local'));
+  const body = h('div', { class: 'lc' },
+    h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Choose a Core to load the design it is running. You can then change controls live, edit the design, and Save to Core & Run (F5) when you are ready.'),
+    h('table', { class: 't lc-table' }, h('tr', {}, ['Status', 'Core', 'Running design', 'Version', 'Saved', 'Path'].map(x => h('th', {}, x))), row),
+    dirty ? h('div', { class: 'lc-warn' }, 'You have unsaved changes. Loading from the Core throws them away. To keep them, close this and Save to Core & Run, or File ▸ Save design file.') : null,
+    h('div', { class: 'lc-actions' },
+      h('button', { class: 'ghost', title: 'Settings for this Core: name, network, audio, updates', onclick: () => { close(); tab = 'settings'; render(); } }, 'Manage Core'),
+      h('span', { style: { flex: 1 } }),
+      h('button', { class: 'primary', disabled: !ok, onclick: load }, dirty ? 'Discard Changes & Load' : 'Load From Selected Core')));
+  close = dialog(h, 'Load from Core & Connect', body, null, { closeLabel: 'Cancel' });
+}
+
+// File > New / Open / Save: design files on this computer.
+function newDesign() {
+  if (dirty && !confirm('Throw away your unsaved changes and start a new, empty design? (The Core keeps running its design until you Save to Core & Run.)')) return;
+  design = normalize({ name: 'Untitled design', version: design.version });
+  $('#designName').value = design.name;
+  markDirty(); render();
+}
+function openDesignFile() {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,.ccdesign';
+  inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    let d; try { d = JSON.parse(await f.text()); } catch { toast('That file isn\'t a design (not JSON).', true); return; }
+    if (d.design && Array.isArray(d.design.components)) d = d.design;
+    if (!Array.isArray(d.components)) { toast('That file isn\'t a Church Control design.', true); return; }
+    if (dirty && !confirm(`Throw away your unsaved changes and open "${d.name || f.name}"?`)) return;
+    design = normalize(d);
+    $('#designName').value = design.name || '';
+    markDirty(); render();
+    toast(`Opened "${design.name || f.name}". It isn't running yet: Save to Core & Run (F5) to run it.`, false, 6000);
+  };
+  inp.click();
+}
+function saveDesignFile() {
+  design.name = $('#designName').value || design.name || 'Untitled design';
+  const blob = new Blob([JSON.stringify(design, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${(design.name || 'design').replace(/[^A-Za-z0-9 _-]/g, '').trim() || 'design'} ${new Date().toISOString().slice(0, 10)}.ccdesign.json`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast('Saved a copy of this design to your Downloads.');
 }
 async function reloadDrivers() { drivers = await fetch('/api/drivers').then(r => r.json()); }
 async function refreshLive() {
@@ -70,16 +178,22 @@ function refreshLists() {
   for (const c of live) cl.append(h('option', { value: c.id }, c.type));
 }
 
+// Q-SYS "Save to Core & Run": send the design to the Core and run it.
 async function deploy() {
   design.name = $('#designName').value || 'Untitled design';
-  const r = await fetch('/api/design', { method: 'PUT', body: JSON.stringify(design) });
+  const core = await fetch('/api/design').then(r => r.json()).catch(() => null);
+  if (core && baseVersion != null && core.version != null && core.version !== baseVersion &&
+    !confirm(`The Core's design has changed since you loaded it: it now runs version ${core.version}${core.deployedAt ? `, saved ${new Date(core.deployedAt).toLocaleString()}` : ''}, and you started from version ${baseVersion}.\n\nReplace it with your design?`)) return;
+  deploying = true;
+  const r = await fetch('/api/design', { method: 'PUT', body: JSON.stringify(design) }).finally(() => setTimeout(() => { deploying = false; }, 1500));
   const res = await r.json();
-  if (!res.ok) { toast(res.errors?.join(' ') || 'Deploy failed', true, 7000); return; }
-  dirty = false; $('#deployBtn').classList.remove('dirty');
-  design.version = res.version;
+  if (!res.ok) { toast(res.errors?.join(' ') || 'Not saved to the Core.', true, 7000); return; }
+  design.version = res.version; baseVersion = res.version;
+  clearDraft();
+  setDirty(false);
   await refreshLive();
   render();
-  toast(res.warnings?.length ? `Deployed with ${res.warnings.length} warning(s). Click "Check design" to see them.` : 'Deployed. Panels reload automatically.');
+  toast(res.warnings?.length ? `Saved to the Core and running (version ${res.version}), with ${res.warnings.length} warning(s). Click "Check design" to see them.` : `Saved to the Core and running (version ${res.version}). Panels reload automatically.`);
 }
 
 const liveConn = new Live({
@@ -93,6 +207,13 @@ const liveConn = new Live({
     if (tab === 'panels') panelCanvasNodes().forEach(n => n.cc_addrs?.forEach(a => { if (a in vals) n.cc_update(a, vals[a]); }));
   },
   onMessage: async m => {
+    if (m.t === 'reload' && !deploying) {
+      const core = await fetch('/api/design').then(r => r.json()).catch(() => null);
+      if (core && core.version !== baseVersion) {
+        if (!dirty) { design = normalize(core); baseVersion = core.version; $('#designName').value = design.name || ''; setDirty(false); await refreshLive(); render(); toast(`Someone saved version ${core.version} to the Core; showing it now.`, false, 6000); }
+        else toast(`Someone saved version ${core.version} to the Core while you were editing. Load from Core (F8) to get it, or Save to Core & Run (F5) to replace it with yours.`, true, 9000);
+      }
+    }
     if (m.t === 'structure') { await refreshLive(); if (tab === 'devices') render(); else refreshSchematic(); }
     if (m.t === 'drivers') { await reloadDrivers(); if (['schematic', 'blocks', 'devices'].includes(tab)) render(); }
   },
@@ -134,7 +255,7 @@ function check(obj, key, after) {
   return h('input', { type: 'checkbox', checked: !!obj[key], onchange: e => { obj[key] = e.target.checked; markDirty(); after?.(); } });
 }
 // rows: array of objects; cols: [{key,label,type:'text'|'number'|'select'|'check', options, width, placeholder}]
-function tableEditor(rows, cols, { addLabel = 'Add row', newRow = () => ({}), onChange } = {}) {
+function tableEditor(rows, cols, { addLabel = 'Add row', newRow = () => ({}), onChange, commit } = {}) {
   const wrap = h('div');
   const draw = () => {
     wrap.innerHTML = '';
@@ -149,10 +270,10 @@ function tableEditor(rows, cols, { addLabel = 'Add row', newRow = () => ({}), on
         if (c.list) inp.setAttribute('list', c.list);
         tr.append(h('td', {}, inp));
       }
-      tr.append(h('td', {}, h('button', { class: 'ghost small danger', title: 'Remove', onclick: () => { rows.splice(i, 1); markDirty(); draw(); onChange?.(); } }, '✕')));
+      tr.append(h('td', {}, h('button', { class: 'ghost small danger', title: 'Remove', onclick: () => { rows.splice(i, 1); commit?.(); markDirty(); draw(); onChange?.(); } }, '✕')));
       t.append(tr);
     });
-    wrap.append(t, h('button', { class: 'ghost small', style: { marginTop: '6px' }, onclick: () => { rows.push(newRow()); markDirty(); draw(); onChange?.(); } }, `+ ${addLabel}`));
+    wrap.append(t, h('button', { class: 'ghost small', style: { marginTop: '6px' }, onclick: () => { rows.push(newRow()); commit?.(); markDirty(); draw(); onChange?.(); } }, `+ ${addLabel}`));
   };
   draw();
   return wrap;
@@ -348,7 +469,7 @@ function configEditor(c) {
   if (c.type.startsWith('dsp-')) {
     const kind = c.type.slice(4), fields = DSP_KINDS[kind].config;
     if (fields.length) box.append(h('h3', {}, 'Setup'), h('div', { class: 'row' }, fields.map(f => field(f.label, text(cfg, f.key, { type: 'number', min: f.min, max: f.max, after: () => { const pinsNow = dspPins(kind, cfg); pinNote.textContent = pinText(pinsNow); } }), f.hint || `${f.min}–${f.max}`))));
-    const pinText = pn => `${pn.ins.length} input${pn.ins.length === 1 ? '' : 's'}, ${pn.outs.length} output${pn.outs.length === 1 ? '' : 's'}. Connect them on the Audio tab. Deploy to apply.`;
+    const pinText = pn => `${pn.ins.length} input${pn.ins.length === 1 ? '' : 's'}, ${pn.outs.length} output${pn.outs.length === 1 ? '' : 's'}. Connect them on the Audio tab. Save to Core & Run to apply.`;
     const pinNote = h('div', { class: 'muted', style: { marginTop: '6px' } }, pinText(dspPins(kind, cfg)));
     box.append(pinNote);
     return box;
@@ -402,8 +523,8 @@ function configEditor(c) {
     box.append(h('div', { class: 'note' }, 'Panel snapshot buttons: tap loads, hold 2 seconds saves (if allowed). Colors: grey empty, slate saved, blue loaded, amber changed since loading.'));
   }
   if (c.type === 'logic') {
-    box.append(h('div', { class: 'row' }, field('Kind', select(cfg, 'kind', [['flipflop', 'Flip-flop (toggle / set / reset)'], ['delay', 'Delay'], ['and', 'AND'], ['or', 'OR'], ['not', 'NOT'], ['startup', 'Startup trigger']], () => render()))));
-    if (cfg.kind === 'and' || cfg.kind === 'or') box.append(field('Inputs', text(cfg, 'inputs', { type: 'number', min: 2, max: 16 })));
+    box.append(h('div', { class: 'row' }, field('Kind', select(cfg, 'kind', [['flipflop', 'Flip-flop (toggle / set / reset)'], ['delay', 'Delay'], ['and', 'AND'], ['or', 'OR'], ['nand', 'NAND'], ['nor', 'NOR'], ['xor', 'XOR'], ['xnor', 'NOT XOR'], ['oneofn', '1 of N'], ['not', 'NOT'], ['startup', 'Startup trigger']], () => render()))));
+    if (['and', 'or', 'nand', 'nor', 'xor', 'xnor', 'oneofn'].includes(cfg.kind)) box.append(field('Inputs', text(cfg, 'inputs', { type: 'number', min: 2, max: 64 })));
     if (cfg.kind === 'delay') box.append(h('div', { class: 'row' }, field('On delay (s)', text(cfg, 'onDelay', { type: 'number' })), field('Off delay (s)', text(cfg, 'offDelay', { type: 'number' }))));
     if (cfg.kind === 'startup') box.append(field('Fire this many seconds after boot', text(cfg, 'delay', { type: 'number' })));
   }
@@ -423,7 +544,7 @@ function presetLights() {
 function liveControls(id) {
   const lc = liveComp(id);
   const box = h('div', {}, h('h3', {}, 'Live controls'));
-  if (!lc) { box.append(h('div', { class: 'muted' }, 'Deploy to see this component\'s controls and test them.')); return box; }
+  if (!lc) { box.append(h('div', { class: 'muted' }, 'Save to Core & Run to see this component\'s controls and test them.')); return box; }
   if (!lc.controls.length) { box.append(h('div', { class: 'muted' }, 'No controls yet.')); return box; }
   const t = h('table', { class: 't' }, h('tr', {}, h('th', {}, 'Address'), h('th', {}, 'Type'), h('th', { style: { width: '160px' } }, 'Value'), h('th', { style: { width: '220px' } }, 'Test')));
   for (const k of lc.controls.slice(0, 600)) {
@@ -441,11 +562,14 @@ function liveControls(id) {
 function renderWiring(main) {
   const pad = h('div', { class: 'pad', style: { maxWidth: '1000px' } });
   pad.append(h('h2', {}, 'Wiring'), h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'When the source control changes, the destination gets the same value. Use it to tie logic, devices and custom controls together.'));
-  pad.append(tableEditor(design.wires, [
+  const flagged = design.wires.filter(w => w.flag);
+  if (flagged.length) pad.append(h('div', { class: 'muted', style: { marginBottom: '10px' } }, `Plus ${flagged.length} connection${flagged.length > 1 ? 's' : ''} made by flags on the Schematic: ${flagged.map(w => `⚑ ${w.flag} (${w.from} → ${w.to})`).join(', ')}.`));
+  const manual = design.wires.filter(w => !w.flag);
+  pad.append(tableEditor(manual, [
     { key: 'from', label: 'Source control', list: 'addrList', placeholder: 'Lights.service' },
     { key: 'to', label: 'Destination control', list: 'addrList', placeholder: 'Scenes.load.1' },
     { key: 'invert', label: 'Invert', type: 'check', width: '60px' }],
-    { addLabel: 'Add wire', newRow: () => ({ from: '', to: '', invert: false }) }));
+    { addLabel: 'Add wire', newRow: () => ({ from: '', to: '', invert: false }), commit: () => { design.wires = [...manual, ...design.wires.filter(w => w.flag)]; } }));
   main.append(h('div', { class: 'col fill' }, pad));
 }
 
@@ -469,7 +593,7 @@ function renderAudio(main) {
       a.state === 'running' ? `Audio engine running: ${a.text} · DSP load ${Math.round(a.cpu)}%` : `Audio engine: ${a.text}`);
   }).catch(() => {});
   pad.append(h('h2', {}, 'Audio'),
-    h('div', { class: 'muted', style: { marginBottom: '6px' } }, 'This Mac mini is the audio processor, like a Q-SYS Core. Audio comes in from Dante, runs through the blocks you add on the Devices tab (Add → Audio processing), and goes back out to Dante. Pick where each input gets its audio. Each input takes one source; an output can feed many inputs. Save & Deploy to apply.'),
+    h('div', { class: 'muted', style: { marginBottom: '6px' } }, 'This Mac mini is the audio processor, like a Q-SYS Core. Audio comes in from Dante, runs through the blocks you add on the Devices tab (Add → Audio processing), and goes back out to Dante. Pick where each input gets its audio. Each input takes one source; an output can feed many inputs. Save to Core & Run to apply.'),
     status);
   if (!blocks.length) { pad.append(h('div', { class: 'muted' }, 'No audio blocks yet. On the Devices tab, Add → Audio processing → Dante inputs, then a mixer, then Dante outputs.')); main.append(h('div', { class: 'col fill' }, pad)); return; }
   // every output pin, for the source pickers
@@ -495,6 +619,7 @@ function renderAudio(main) {
       const t = h('table', { class: 't', style: { marginTop: '6px' } }, h('tr', {}, h('th', { style: { width: '160px' } }, 'Input'), h('th', {}, 'Gets audio from'), h('th', { style: { width: '230px' } }, bulk)));
       pn.ins.forEach((name, i) => {
         const cur = sourceOf(b.id, i + 1);
+        if (cur?.flag) { t.append(h('tr', {}, h('td', {}, name), h('td', { colSpan: 2 }, h('span', { class: 'muted', title: 'Set by a flag on the Schematic. Rename or remove the flag there.' }, `⚑ ${cur.flag} ← ${cur.from} · out ${cur.fromPin}`)))); return; }
         const sel = h('select', { onchange: e => { setSource(b.id, i + 1, e.target.value); render(); } },
           h('option', { value: '' }, '— nothing —'),
           sources.filter(sx => sx.block !== b.id).map(sx => h('option', { value: sx.value, selected: cur && `${cur.from}|${cur.fromPin}` === sx.value }, sx.label)));
@@ -576,6 +701,30 @@ $('#checkBtn').onclick = async () => {
   const r = await fetch('/api/check').then(r => r.json());
   toast(r.warnings.length ? r.warnings.join('\n') : 'No problems found.', false, r.warnings.length ? 9000 : 2500);
 };
-addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+$('#loadBtn').onclick = loadFromCore;
+$('#fileBtn').onclick = e => {
+  const r = e.currentTarget.getBoundingClientRect();
+  openPicker({ x: r.left, y: r.bottom + 4, title: 'File', search: false, items: [
+    { label: 'New design', sub: 'start empty', value: newDesign },
+    { label: 'Open design file…', key: '⌘O', sub: 'from this computer', value: openDesignFile },
+    { label: 'Save design file', key: '⌘S', sub: 'download a copy', value: saveDesignFile },
+    { label: 'Load from Core & Connect…', key: 'F8', sub: 'open the running design', value: loadFromCore },
+    { label: 'Save to Core & Run', key: 'F5', sub: 'run your design', value: deploy },
+    { label: 'Check design', key: '⇧F6', value: () => $('#checkBtn').click() },
+  ], onPick: it => it.value() });
+};
+// Q-SYS Designer's keys: F5 Save to Core & Run, F8 Load from Core, Shift+F6 Check Design,
+// Ctrl/⌘+S save the design file, Ctrl/⌘+O open one.
+addEventListener('keydown', e => {
+  const mod = e.metaKey || e.ctrlKey;
+  if (e.key === 'F5' && !mod) { e.preventDefault(); deploy(); }
+  else if (e.key === 'F8') { e.preventDefault(); loadFromCore(); }
+  else if (e.key === 'F6' && e.shiftKey) { e.preventDefault(); $('#checkBtn').click(); }
+  else if (mod && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveDesignFile(); }
+  else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); openDesignFile(); }
+});
+// Unsaved edits are kept in this browser (see saveDraft), so closing the tab loses nothing.
+// Write a pending draft at once when the page is closed or reloaded.
+addEventListener('pagehide', () => { if (draftTimer && dirty) writeDraft(); });
 
 loadAll();

@@ -13,10 +13,13 @@ export const CAT = {
   core: { color: '#1b1f27', label: 'Core' },
   imported: { color: '#0b6e99', label: 'Imported block' },
 };
-export const LOGIC_LABELS = { flipflop: 'Flip-flop', delay: 'Delay timer', and: 'AND', or: 'OR', not: 'NOT', startup: 'Startup trigger' };
+export const LOGIC_LABELS = { flipflop: 'Flip-flop', delay: 'Delay timer', and: 'AND', or: 'OR', nand: 'NAND', nor: 'NOR', xor: 'XOR', xnor: 'NOT XOR', oneofn: '1 of N', not: 'NOT', startup: 'Startup trigger' };
+// Gates with a variable number of inputs (Input Count).
+export const LOGIC_GATES = ['and', 'or', 'nand', 'nor', 'xor', 'xnor', 'oneofn'];
+const gatePins = n => [...Array.from({ length: n }, (_, i) => `in.${i + 1}`), 'out'];
 export const LOGIC_PINS = {
   flipflop: ['toggle', 'set', 'reset', 'out'], delay: ['in', 'out'], not: ['in', 'out'], startup: ['out'],
-  and: n => [...Array.from({ length: n }, (_, i) => `in.${i + 1}`), 'out'], or: n => [...Array.from({ length: n }, (_, i) => `in.${i + 1}`), 'out'],
+  ...Object.fromEntries(LOGIC_GATES.map(k => [k, gatePins])),
 };
 
 export function catOf(type) {

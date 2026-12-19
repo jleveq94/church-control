@@ -140,6 +140,41 @@ ok(!drv.some(d => d.type === 'qsys-core'), 'designer no longer offers a Q-SYS Co
 const reserved = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify({ ...design, components: [...design.components, { id: 'core', type: 'custom' }] }) }).then(r => r.json());
 ok(!reserved.ok && reserved.errors.some(e => e.includes('reserved')), 'the code name "Core" is reserved for the Mac mini');
 
+console.log('Q-SYS style properties: logic functions, gain ramp controls, fader range');
+const d1 = structuredClone(design);
+d1.components.push(
+  { id: 'X3', type: 'logic', config: { kind: 'xor', inputs: 3 } },
+  { id: 'Nand', type: 'logic', config: { kind: 'nand', inputs: 2 } },
+  { id: 'One', type: 'logic', config: { kind: 'oneofn', inputs: 3 } },
+  { id: 'Vol', type: 'dsp-gain', config: { channels: 2, minGain: -40, maxGain: 0, rampControls: true, rampMode: 'discrete', rampSteps: 4 } },
+  { id: 'Fine', type: 'dsp-gain', config: { channels: 1, rampControls: true } });
+ok((await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(d1) }).then(r => r.json())).ok, 'deploy a design with new logic functions and ramped gains');
+const liveVal = async a => { const [c, ...n] = a.split('.'); return (await fetch(`${base}/api/live`).then(r => r.json())).find(x => x.id === c)?.controls.find(k => k.name === n.join('.'))?.value; };
+ok(await waitFor(async () => (await liveVal('Nand.out')) === true && (await liveVal('X3.out')) === false && (await liveVal('One.out')) === false), 'NAND starts on; XOR and 1 of N start off');
+wsSend({ t: 'set', addr: 'X3.in.1', value: true }); wsSend({ t: 'set', addr: 'One.in.1', value: true });
+ok(await waitFor(() => val('X3.out') === true && val('One.out') === true), 'one input on: XOR and 1 of N turn on');
+wsSend({ t: 'set', addr: 'X3.in.2', value: true }); wsSend({ t: 'set', addr: 'One.in.2', value: true });
+ok(await waitFor(() => val('X3.out') === false && val('One.out') === false), 'two inputs on: XOR and 1 of N turn off');
+wsSend({ t: 'set', addr: 'Nand.in.1', value: true }); wsSend({ t: 'set', addr: 'Nand.in.2', value: true });
+ok(await waitFor(() => val('Nand.out') === false), 'NAND turns off when every input is on');
+const volMeta = (await fetch(`${base}/api/live`).then(r => r.json())).find(c => c.id === 'Vol').controls.find(k => k.name === 'gain');
+ok(volMeta.min === -40 && volMeta.max === 0, 'Min / Max Gain set the gain control\'s range');
+wsSend({ t: 'set', addr: 'Vol.gain', value: -25 });
+await waitFor(() => val('Vol.gain') === -25);
+wsSend({ t: 'set', addr: 'Vol.increase', value: true }); wsSend({ t: 'set', addr: 'Vol.increase', value: false });
+ok(await waitFor(() => val('Vol.gain') === -20 && val('Vol.step') === 2), 'discrete Increase moves to the next step up (−25 → −20 dB, step 2 of 4)');
+wsSend({ t: 'set', addr: 'Vol.decrease', value: true }); wsSend({ t: 'set', addr: 'Vol.decrease', value: false });
+ok(await waitFor(() => val('Vol.gain') === -30), 'discrete Decrease moves one step down');
+wsSend({ t: 'set', addr: 'Fine.holdoff', value: 0.1 }); wsSend({ t: 'set', addr: 'Fine.time', value: 1 }); wsSend({ t: 'set', addr: 'Fine.gain', value: -30 });
+await waitFor(() => val('Fine.gain') === -30);
+wsSend({ t: 'set', addr: 'Fine.increase', value: true });
+await new Promise(r => setTimeout(r, 500));
+wsSend({ t: 'set', addr: 'Fine.increase', value: false });
+const held = val('Fine.gain');
+ok(held > -20 && held < 12, `holding continuous Increase ramps the gain (−30 → ${held?.toFixed?.(1)} dB in 0.5 s)`);
+await new Promise(r => setTimeout(r, 300));
+ok(val('Fine.gain') === held, 'letting go stops the ramp');
+
 console.log('Q-SYS bridge driver (pointed at this core\'s own QRC API) + TCP device driver');
 const device = await fakeDevice(DEVICE);
 const d2 = structuredClone(design);
@@ -169,6 +204,33 @@ ok(await waitFor(() => typeof val('DanteOut.meter.1') === 'number' && val('Dante
 wsSend({ t: 'set', addr: 'Tone.mute', value: false });
 ok(await waitFor(() => val('DanteOut.meter.1') > -50, 5000), `test tone flows Tone → Main mixer → level → EQ → limiter → Dante out 1 (${val('DanteOut.meter.1')} dB)`);
 ok(await waitFor(() => val('DanteOut.meter.3') <= -59), 'lobby output stays quiet: the tone isn\'t routed there');
+// Flags (Q-SYS signal names) across schematic pages: replace the Tone → Main wire with a pair of flags.
+const df = structuredClone(design);
+df.schematicPages = [{ id: 'p1', name: 'Audio' }, { id: 'p2', name: 'Test gear' }];
+df.audioWires = df.audioWires.filter(w => !(w.from === 'Tone' && w.to === 'Main'));
+const toneComp = df.components.find(c => c.id === 'Tone'), mainComp = df.components.find(c => c.id === 'Main');
+toneComp.ui = { ...(toneComp.ui || {}), page: 'p2', flags: { 'a:out:0': 'Test Tone' } };
+mainComp.ui = { ...(mainComp.ui || {}), flags: { 'a:in:7': 'test tone' } };
+const latchComp = df.components.find(c => c.id === 'Latch'), stageComp = df.components.find(c => c.id === 'Stage');
+latchComp.ui = { ...(latchComp.ui || {}), page: 'p2', flags: { 'c:out:out': 'Stage mute' } };
+stageComp.ui = { ...(stageComp.ui || {}), flags: { 'c:in:mute.2': 'Stage Mute' } };
+ok((await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(df) }).then(r => r.json())).ok, 'deploy a design whose tone reaches the mixer by flag, from another page');
+const dfLive = await fetch(`${base}/api/design`).then(r => r.json());
+ok(dfLive.audioWires.some(w => w.flag && w.from === 'Tone' && w.fromPin === 1 && w.to === 'Main' && w.toPin === 8), 'the Core turns the flag pair into an audio wire (names are not case sensitive)');
+ok(await waitFor(() => val('DanteOut.meter.1') > -50, 5000), 'the tone still reaches Dante out 1 through the flag');
+const latchWant = !val('Latch.out');
+wsSend({ t: 'set', addr: 'Latch.toggle', value: true });
+ok(await waitFor(() => !!val('Latch.out') === latchWant && !!val('Stage.mute.2') === latchWant), 'a control flag links Latch.out to Stage.mute.2 across pages');
+wsSend({ t: 'set', addr: 'Latch.toggle', value: true });
+const dup = structuredClone(df);
+dup.components.find(c => c.id === 'SpeechEQ').ui = { ...(dup.components.find(c => c.id === 'SpeechEQ').ui || {}), flags: { 'a:out:0': 'TEST TONE' } };
+await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(dup) });
+const dupLive = await fetch(`${base}/api/design`).then(r => r.json());
+ok(!dupLive.audioWires.some(w => w.flag && w.to === 'Main' && w.toPin === 8), 'two outputs with the same flag name connect nothing');
+const flagChk = await fetch(`${base}/api/check`).then(r => r.json());
+ok(flagChk.warnings.some(x => x.includes('Flag "TEST TONE"') && x.includes('unique')), 'Check Design reports the duplicate output flag');
+await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(design) }); // back to the demo
+ok(await waitFor(() => val('DanteOut.meter.1') > -50, 5000), 'back on the demo design, the tone flows by wire again');
 wsSend({ t: 'set', addr: 'MainLevel.mute', value: true });
 ok(await waitFor(() => val('DanteOut.meter.1') <= -59, 4000), 'muting the main level silences Dante out 1');
 wsSend({ t: 'set', addr: 'MainLevel.mute', value: false });
