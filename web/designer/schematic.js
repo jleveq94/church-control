@@ -4,7 +4,8 @@
 // Audio pins (round) carry audio between audio blocks. Control pins (square) tie controls together:
 // a wire from a control's output (right side) to another control's input (left side) is a control wire.
 import { DSP_KINDS, dspPins, dspConfig } from '/shared/dsp-schema.js';
-import { blockPanel } from './block-panels.js';
+import { blockPanel, widget as controlWidget } from './block-panels.js';
+import { Binder } from './dsp-editors.js';
 import { renderProperties, dialog } from './properties.js';
 import { CAT, LOGIC_LABELS, catOf, controlsOf, logicPins, prettyName, typeWord } from './catalog.js';
 import { openPicker, closePicker } from './picker.js';
@@ -17,6 +18,8 @@ let selWire = null;           // { kind: 'audio'|'ctrl', ref }
 let clipboard = null;
 const undo = [], redo = [];
 const floats = new Map();     // open control panels: id -> {x,y}
+let monLayer = null;          // HTML overlay for control readouts (monitors), transformed with the view
+let selMon = null;            // selected monitor id
 let wrapEl = null, svgEl = null, vpEl = null, propsEl = null, libSearch = '';
 let nodesById = new Map(), wireEls = [];
 let everyNode = new Map();    // every block on every page (nodesById holds only the current page)
@@ -316,6 +319,9 @@ function allNodes() {
   for (const s of d.stations) out.push({ id: s.id, type: 'station', obj: s });
   d.coreUi ||= {};
   out.push({ id: 'Core', type: 'core', obj: { id: 'Core', ui: d.coreUi } });
+  d.globalUi ||= {};
+  d.globalSnapshots ||= { count: 8 };
+  out.push({ id: 'Global', type: 'snapshot-bank', obj: { id: 'Global', label: 'Global snapshots', config: { global: true, count: d.globalSnapshots.count || 8 }, ui: d.globalUi } });
   for (const n of out) {
     n.cat = catOf(n.type);
     const pins = n.type.startsWith('dsp-') ? dspPins(n.type.slice(4), n.obj.config) : { ins: [], outs: [] };
@@ -379,19 +385,19 @@ function pinPos(n, kind, side, i) {
 
 function snapshotState() {
   const d = api.design;
-  return JSON.stringify({ components: d.components, stations: d.stations, audioWires: d.audioWires, wires: d.wires, coreUi: d.coreUi, panels: d.panels, schematicPages: d.schematicPages });
+  return JSON.stringify({ components: d.components, stations: d.stations, audioWires: d.audioWires, wires: d.wires, coreUi: d.coreUi, globalUi: d.globalUi, globalSnapshots: d.globalSnapshots, monitors: d.monitors, panels: d.panels, schematicPages: d.schematicPages });
 }
 function pushUndo() { undo.push(snapshotState()); if (undo.length > 80) undo.shift(); redo.length = 0; }
 function restore(json) {
   const s = JSON.parse(json), d = api.design;
   Object.assign(d, s);
-  sel = new Set([...sel].filter(id => id === 'Core' || d.components.some(c => c.id === id) || d.stations.some(x => x.id === id)));
+  sel = new Set([...sel].filter(id => id === 'Core' || id === 'Global' || d.components.some(c => c.id === id) || d.stations.some(x => x.id === id)));
   selWire = null; api.markDirty(); draw(); drawProps();
 }
 
 function uniqueId(base) {
   base = String(base).replace(/\d+$/, '') || 'Item';
-  const taken = id => id === 'Core' || api.design.components.some(c => c.id === id) || api.design.stations.some(s => s.id === id);
+  const taken = id => id === 'Core' || id === 'Global' || api.design.components.some(c => c.id === id) || api.design.stations.some(s => s.id === id);
   let n = 1; while (taken(`${base}${n}`)) n++;
   return `${base}${n}`;
 }
@@ -441,13 +447,14 @@ function renameEverywhere(oldId, newId) {
   for (const p of d.panels) for (const pg of p.pages || []) for (const el of pg.elements || []) { el.bind = re(el.bind); if (el.bank === oldId) el.bank = newId; }
   for (const c of d.components) if (c.type === 'snapshot-bank') c.config.members = (c.config.members || []).map(m => (m === oldId ? newId : re(m)));
   if (d.values) for (const k of Object.keys(d.values)) { const nk = re(k); if (nk !== k) { d.values[nk] = d.values[k]; delete d.values[k]; } }
+  if (Array.isArray(d.monitors)) for (const m of d.monitors) m.bind = re(m.bind);
   if (sel.has(oldId)) { sel.delete(oldId); sel.add(newId); }
   if (floats.has(oldId)) { floats.set(newId, floats.get(oldId)); floats.delete(oldId); }
 }
 
 function deleteNodes(ids) {
   const d = api.design;
-  ids = ids.filter(id => id !== 'Core');
+  ids = ids.filter(id => id !== 'Core' && id !== 'Global');
   if (!ids.length) return;
   pushUndo();
   const gone = id => ids.includes(id);
@@ -455,12 +462,13 @@ function deleteNodes(ids) {
   d.stations = d.stations.filter(s => !gone(s.id));
   d.audioWires = d.audioWires.filter(w => !gone(w.from) && !gone(w.to));
   d.wires = d.wires.filter(w => !gone(String(w.from).split('.')[0]) && !gone(String(w.to).split('.')[0]));
+  if (Array.isArray(d.monitors)) d.monitors = d.monitors.filter(m => !gone(String(m.bind).split('.')[0]));
   for (const id of ids) { sel.delete(id); floats.delete(id); }
   api.markDirty(); draw(); drawProps(); drawFloats();
 }
 
 function copySel() {
-  const ids = [...sel].filter(id => id !== 'Core');
+  const ids = [...sel].filter(id => id !== 'Core' && id !== 'Global');
   if (!ids.length) return;
   const d = api.design, has = id => ids.includes(id);
   clipboard = {
@@ -504,7 +512,12 @@ function saveView() {
     if (api?.design && page) { const v = pageViews(); v[page] = { x: view.x, y: view.y, z: view.z }; localStorage.setItem(PAGE_VIEWS, JSON.stringify(v)); }
   } catch {}
 }
-function applyView() { if (vpEl) vpEl.setAttribute('transform', `translate(${view.x},${view.y}) scale(${view.z})`); if (zoomLabel) zoomLabel.textContent = `${Math.round(view.z * 100)}%`; saveView(); }
+function applyView() {
+  if (vpEl) vpEl.setAttribute('transform', `translate(${view.x},${view.y}) scale(${view.z})`);
+  if (monLayer) monLayer.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.z})`;
+  if (zoomLabel) zoomLabel.textContent = `${Math.round(view.z * 100)}%`;
+  saveView();
+}
 const snap = v => Math.round(v / SNAP) * SNAP;
 function toWorld(e) { const r = svgEl.getBoundingClientRect(); return { x: (e.clientX - r.left - view.x) / view.z, y: (e.clientY - r.top - view.y) / view.z }; }
 function fit() {
@@ -738,6 +751,7 @@ function draw() {
   vpEl.append(el('text', { class: 'wire-hint', id: 'cc-wire-hint', visibility: 'hidden' }));
   applyView();
   paintPages();
+  drawMonitors();
 }
 
 function refreshWires(ids) {
@@ -816,6 +830,7 @@ function onDown(e) {
   const pin = e.target.closest('[data-pin]'), wire = e.target.closest('[data-wire]'), node = e.target.closest('[data-node]'), addPins = e.target.closest('[data-addpins]'), flag = e.target.closest('[data-flag]');
   const p = toWorld(e);
   closeFlagEditor();
+  clearMonSel();
   if (flag) {
     const [id, ...fk] = flag.dataset.flag.split('|'), fkey = fk.join('|');
     // second click on the same flag: go to the other end (the DOM isn't rebuilt between clicks,
@@ -1058,6 +1073,7 @@ function onKey(e) {
   }
   if (e.key === 'Delete' || e.key === 'Backspace') {
     e.preventDefault();
+    if (selMon) { removeMonitor(selMon); return; }
     if (selWire) {
       pushUndo();
       if (selWire.kind === 'audio') api.design.audioWires = api.design.audioWires.filter(w => w !== selWire.ref);
@@ -1084,7 +1100,7 @@ function onKey(e) {
     const step = e.shiftKey ? SNAP * 4 : SNAP, dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0, dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
     for (const id of sel) { const n = nodesById.get(id); if (n) { n.obj.ui.x += dx; n.obj.ui.y += dy; } }
     api.markDirty(); draw();
-  } else if (e.key === 'Escape') { sel.clear(); selWire = null; draw(); drawProps(); }
+  } else if (e.key === 'Escape') { sel.clear(); selWire = null; clearMonSel(); draw(); drawProps(); }
 }
 document.addEventListener('keydown', e => api && onKey(e));
 document.addEventListener('keyup', e => api && e.code === 'Space' && onKey(e));
@@ -1220,13 +1236,15 @@ function drawProps() {
         ['Wire', 'drag pin → pin (it snaps to the nearest pin)'], ['Wire to the next free input', 'drop the wire anywhere on a block'], ['Wire every channel', 'hold Shift as you let go'],
         ['Insert into a wire', 'drop a library block on an audio wire'], ['Wire controls', '+ control pins on a block, then drag ■ → ■'], ['More actions', 'right-click a block, wire or the canvas'],
         ['Pan', 'scroll, or hold Space and drag'], ['Zoom', '⌘/Ctrl + scroll, or pinch'], ['Select several', 'drag a box, or Shift-click'],
-        ['Control panel', 'double-click a block'], ['Copy / paste / duplicate', '⌘C · ⌘V · ⌘D'], ['Undo / redo', '⌘Z · ⇧⌘Z'], ['Delete', 'Delete key'], ['Fit to screen', 'F'], ['Nudge', 'arrow keys'], ['Trace a signal', 'T, then select a wire, pin or block'],
+        ['Control panel', 'double-click a block'], ['Live readout on the canvas', 'drag a control out of a block\'s control panel onto the schematic'], ['Add to a snapshot', 'drag a control (or a whole block, by its panel title) onto a snapshot bank'],
+        ['Copy / paste / duplicate', '⌘C · ⌘V · ⌘D'], ['Undo / redo', '⌘Z · ⇧⌘Z'], ['Delete', 'Delete key'], ['Fit to screen', 'F'], ['Nudge', 'arrow keys'], ['Trace a signal', 'T, then select a wire, pin or block'],
       ].map(([a, b]) => h('tr', {}, h('td', {}, a), h('td', { class: 'muted' }, b)))),
       h('h3', {}, 'Pins'),
       h('div', { class: 'muted', style: { fontSize: '13px' } }, '● Round pins carry audio. Each audio input takes one wire; an output can feed many.'),
       h('div', { class: 'muted', style: { fontSize: '13px', marginTop: '4px' } }, '■ Square pins are controls. Wire a control\'s right side to another control\'s left side and the second follows the first. Click "+ control pins" on a block to choose which controls show.'));
     return;
   }
+  if (sel.size === 1 && sel.has('Global')) { drawGlobalProps(pad); return; }
   const all = [...sel].map(x => nodesById.get(x)).filter(Boolean);
   if (!all.length) return;
   // Several blocks: the Core has no shared properties, so leave it out of the grid.
@@ -1288,7 +1306,7 @@ function drawProps() {
       v = String(v || '').trim();
       if (v === oldId) return false;
       if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(v)) { api.toast('Code names start with a letter and use letters, numbers, - or _.', true); drawProps(); return false; }
-      if (v.toLowerCase() === 'core' || d.components.some(x => x.id === v) || d.stations.some(x => x.id === v)) { api.toast(`"${v}" is already used.`, true); drawProps(); return false; }
+      if (['core', 'global'].includes(v.toLowerCase()) || d.components.some(x => x.id === v) || d.stations.some(x => x.id === v)) { api.toast(`"${v}" is already used.`, true); drawProps(); return false; }
       if (floats.has(oldId)) { floats.set(v, floats.get(oldId)); floats.delete(oldId); }
       renameEverywhere(oldId, v); nodesById.get(oldId).obj.id = v; sel.clear(); sel.add(v); draw(); drawProps(); drawFloats();
       return true;
@@ -1340,6 +1358,119 @@ function drawFlagProps(pad) {
     h('div', { class: 'muted', style: { fontSize: '13px' } }, 'A flag connects pins without a wire, on this page or any other: an output flag feeds every input flag with the same name (names aren\'t case sensitive). Click a pin and start typing to name it; Shift-click more pins of the same kind to name several at once. Double-click a flag to jump to the other end.'));
 }
 
+// The built-in Global snapshot bank's properties (it can't be renamed or deleted).
+function drawGlobalProps(pad) {
+  const { h, field, select, check } = api;
+  const g = api.design.globalSnapshots ||= { count: 8 };
+  if (g.autosave === undefined) g.autosave = true;
+  pad.append(h('h2', {}, 'Global snapshots'),
+    h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'A built-in snapshot bank, like Q-SYS: it captures every read/write control in the whole design. It\u2019s always here and can\u2019t be renamed or deleted. Double-click it on the schematic for its Load/Save buttons.'),
+    field('Snapshots', select(g, 'count', Array.from({ length: 24 }, (_, i) => [i + 1, String(i + 1)]), () => { api.markDirty(); draw(); drawFloats(); }), 'How many snapshots it holds (1\u201324).'),
+    field('Auto-save', check(g, 'autosave', () => api.markDirty()), 'Save the loaded snapshot automatically about 30 seconds after any control changes, like Q-SYS\u2019s Global bank.'),
+    h('button', { class: 'ghost small', style: { marginTop: '12px' }, onclick: () => openFloat('Global') }, 'Open control panel'));
+}
+
+// ---------- monitors: a live, operable readout of one control, dropped onto the schematic ----------
+// design.monitors = [{ id, bind: 'CompId.control', label, ui: { x, y, page } }]. Dragged out of a
+// block's control panel (see makeDraggable in block-panels.js). Rendered as HTML cards in monLayer,
+// which is transformed with the view so they track the blocks as you pan and zoom.
+function monList() { const d = api.design; return Array.isArray(d.monitors) ? d.monitors : (d.monitors = []); }
+function monPage(mo) { const ps = pages(), id = mo?.ui?.page; return ps.some(p => p.id === id) ? id : ps[0].id; }
+function monUniqueId() { let id; do { id = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); } while (monList().some(m => m.id === id)); return id; }
+function monSpec(meta) {
+  return { ...meta, def: meta.value ?? meta.def ?? (meta.type === 'bool' ? false : (meta.type === 'float' || meta.type === 'int') ? (meta.min ?? 0) : ''), decimals: meta.decimals ?? (meta.type === 'int' ? 0 : 1) };
+}
+function addMonitorAt(bind, label, p) {
+  pushUndo();
+  const id = monUniqueId();
+  monList().push({ id, bind, label, ui: { x: snap(p.x), y: snap(p.y), page: curPage() } });
+  selMon = id; api.markDirty(); drawMonitors();
+  api.toast(`Added a readout of ${bind}. Drag its header to move it; ✕ or Delete removes it.`);
+}
+function removeMonitor(id) {
+  const list = monList(), i = list.findIndex(m => m.id === id);
+  if (i < 0) return;
+  pushUndo(); list.splice(i, 1);
+  if (selMon === id) selMon = null;
+  api.markDirty(); drawMonitors();
+}
+function selectMon(id) { selMon = id; monLayer?.querySelectorAll('.schem-mon').forEach(c => c.classList.toggle('sel', c.dataset.mon === id)); }
+function clearMonSel() { if (selMon == null) return; selMon = null; monLayer?.querySelectorAll('.schem-mon.sel').forEach(c => c.classList.remove('sel')); }
+function drawMonitors() {
+  if (!monLayer) return;
+  monLayer.innerHTML = '';
+  const { h } = api, pg = curPage();
+  for (const mo of monList()) {
+    if (!mo || !mo.bind || monPage(mo) !== pg) continue;
+    const [compId, ...rest] = String(mo.bind).split('.');
+    const name = rest.join('.');
+    const meta = controlMeta(compId, name);
+    const label = mo.label || (meta ? (meta.label && meta.label !== name ? meta.label : prettyName(name)) : prettyName(name));
+    const card = h('div', { class: `schem-mon${selMon === mo.id ? ' sel' : ''}`, 'data-mon': mo.id, style: { left: `${mo.ui?.x || 0}px`, top: `${mo.ui?.y || 0}px` } });
+    const head = h('div', { class: 'schem-mon-head' },
+      h('span', { class: 'schem-mon-grip', title: 'Drag to move' }, '\u283f'),
+      h('span', { class: 'schem-mon-label', title: `${compId} · ${label}` }, label),
+      h('button', { class: 'schem-mon-x', title: 'Remove this readout', onclick: () => removeMonitor(mo.id) }, '\u2715'));
+    const bodyEl = h('div', { class: 'schem-mon-body' });
+    card.append(head, bodyEl);
+    if (!meta) bodyEl.append(h('div', { class: 'schem-mon-miss' }, liveComp(compId) || compId === 'Core' || compId === 'Global' ? 'This control is gone.' : `${compId}: Save to Core & Run to show this.`));
+    else {
+      try {
+        const specs = new Map([[name, monSpec(meta)]]);
+        const comp = { id: compId, config: liveComp(compId)?.config || {} };
+        const B = new Binder({ values: api.values, send: api.send, comp, specs }, card);
+        bodyEl.append(controlWidget(B, { values: api.values, send: api.send, specs, comp }, comp, compId, name, label));
+      } catch (e) { console.error(e); bodyEl.append(h('div', { class: 'schem-mon-miss' }, 'Could not show this control.')); }
+    }
+    // Select on click (anywhere), move by dragging the header. Deltas are divided by the zoom.
+    card.addEventListener('pointerdown', () => selectMon(mo.id));
+    head.addEventListener('pointerdown', e => {
+      if (e.target.closest('.schem-mon-x')) return;
+      e.preventDefault(); e.stopPropagation(); selectMon(mo.id);
+      const ui = mo.ui ||= {}, before = snapshotState();
+      const sx = e.clientX, sy = e.clientY, x0 = ui.x || 0, y0 = ui.y || 0;
+      let moved = false;
+      const mv = ev => { if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 2) moved = true; ui.x = snap(x0 + (ev.clientX - sx) / view.z); ui.y = snap(y0 + (ev.clientY - sy) / view.z); card.style.left = `${ui.x}px`; card.style.top = `${ui.y}px`; };
+      const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); if (moved) { undo.push(before); redo.length = 0; api.markDirty(); } };
+      addEventListener('pointermove', mv); addEventListener('pointerup', up);
+    });
+    monLayer.append(card);
+  }
+}
+
+// ---------- drag controls or whole blocks onto a snapshot bank to enrol them ----------
+// A control (dragged from a block's control panel, the same handle as a monitor) or a whole block
+// (dragged by its control-panel title) dropped on a user snapshot bank is added to its Contents.
+let dropBankEl = null; // the bank node highlighted as a drop target during a drag
+function snapBankAt(e) {
+  const t = document.elementFromPoint(e.clientX, e.clientY);
+  const g = t && t.closest ? t.closest('[data-node]') : null;
+  if (!g) return null;
+  const n = nodesById.get(g.dataset.node);
+  return n && n.type === 'snapshot-bank' ? n : null;
+}
+function clearBankHot() { if (dropBankEl) { dropBankEl.classList.remove('drop-hot'); dropBankEl = null; } }
+function enrolInBank(bankNode, member) {
+  if (bankNode.id === 'Global') { api.toast('The Global bank already holds every read/write control — nothing to add.', true); return; }
+  const comp = api.design.components.find(c => c.id === bankNode.id);
+  if (!comp) return;
+  const base = String(member).split('.')[0];
+  if (base === bankNode.id) { api.toast("A snapshot bank can't hold itself.", true); return; }
+  const src = everyNode.get(base);
+  if (src && src.type === 'snapshot-bank') { api.toast("A snapshot bank can't be added to another bank.", true); return; }
+  comp.config ||= {}; comp.config.members ||= [];
+  const members = comp.config.members;
+  if (members.includes(member)) { api.toast(`${member} is already in ${bankNode.id}.`); return; }
+  if (member.includes('.') && members.includes(base)) { api.toast(`${bankNode.id} already holds all of ${base}.`); return; }
+  pushUndo();
+  // Adding a whole block supersedes any single controls of it already listed.
+  if (!member.includes('.')) comp.config.members = members.filter(m => String(m).split('.')[0] !== base);
+  comp.config.members.push(member);
+  api.markDirty(); draw(); drawProps(); drawFloats();
+  const n = comp.config.members.length;
+  api.toast(`Added ${member}${member.includes('.') ? '' : ' (whole block)'} to ${bankNode.id} — ${n} item${n === 1 ? '' : 's'}.`);
+}
+
 // ---------- floating control panels (double-click a block) ----------
 function openFloat(id) {
   if (!floats.has(id)) floats.set(id, { x: 24 + floats.size * 28, y: 64 + floats.size * 28 });
@@ -1355,17 +1486,19 @@ function drawFloats() {
     const live = liveComp(id);
     let ed = null;
     if (!pos.list) {
-      try { ed = blockPanel(n, { values: api.values, send: api.send, live, controls: live ? null : controlsOf(api.design, api.live, id) }); }
+      try { ed = blockPanel(n, { values: api.values, send: api.send, live, controls: live ? null : controlsOf(api.design, api.live, id), dragOut: true }); }
       catch (e) { console.error(e); ed = null; }
     }
     const body = h('div', { class: 'cc-float-body' }, ed || (live ? api.liveControls(id) : h('div', { class: 'pad muted' }, 'This block has no controls yet. Add some in its properties, or Save to Core & Run, then open it again.')));
     const toggle = live ? h('button', { class: 'ghost small', title: 'Switch between the control panel and the full list of controls', onclick: () => { pos.list = !pos.list; drawFloats(); } }, pos.list ? 'Control panel' : 'Control list') : null;
-    const head = h('div', { class: 'cc-float-head' }, h('strong', {}, id), h('span', { class: 'muted', style: { marginLeft: '6px', fontSize: '12px' } }, typeLabel(n) + (n.obj.label ? ` · ${n.obj.label}` : '')), h('span', { style: { flex: 1 } }),
+    const idChip = h('strong', { class: 'cc-float-id', draggable: id === 'Global' ? null : 'true', title: id === 'Global' ? null : 'Drag onto a snapshot bank to add this whole block' }, id);
+    if (id !== 'Global') idChip.addEventListener('dragstart', e => { e.stopPropagation(); e.dataTransfer.setData('application/x-cc-block', JSON.stringify({ id })); e.dataTransfer.effectAllowed = 'copy'; });
+    const head = h('div', { class: 'cc-float-head' }, idChip, h('span', { class: 'muted', style: { marginLeft: '6px', fontSize: '12px' } }, typeLabel(n) + (n.obj.label ? ` · ${n.obj.label}` : '')), h('span', { style: { flex: 1 } }),
       toggle, h('button', { class: 'ghost small', style: { marginLeft: '6px' }, onclick: () => { floats.delete(id); drawFloats(); } }, '✕'));
     const box = h('div', { class: `cc-float${ed || !pos.list ? ' dark' : ''}`, style: { left: pos.x + 'px', top: pos.y + 'px' } }, head, body);
     box.addEventListener('pointerdown', () => { if (wrapEl.lastElementChild !== box) wrapEl.append(box); }, true); // bring to front
     head.addEventListener('pointerdown', e => {
-      if (e.target.tagName === 'BUTTON') return;
+      if (e.target.tagName === 'BUTTON' || (e.target.closest && e.target.closest('.cc-float-id'))) return;
       const sx = e.clientX, sy = e.clientY, x0 = pos.x, y0 = pos.y;
       const mv = ev => { pos.x = x0 + ev.clientX - sx; pos.y = y0 + ev.clientY - sy; box.style.left = pos.x + 'px'; box.style.top = pos.y + 'px'; };
       const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); };
@@ -1432,6 +1565,7 @@ export function renderSchematic(main, theApi) {
   const defs = el('defs', {}, el('pattern', { id: 'cc-grid', width: 16, height: 16, patternUnits: 'userSpaceOnUse' }, el('circle', { cx: 1, cy: 1, r: 1, fill: '#d5dae3' })));
   vpEl = el('g');
   svgEl.append(defs, vpEl);
+  monLayer = h('div', { class: 'schem-mon-layer' });
   svgEl.addEventListener('pointerdown', onDown);
   svgEl.addEventListener('pointermove', onMove);
   svgEl.addEventListener('pointerup', onUp);
@@ -1453,14 +1587,39 @@ export function renderSchematic(main, theApi) {
   const wireUnder = e => { const w = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-wire]')?.cc_wire; return w?.kind === 'audio' ? w : null; };
   const clearHotWire = () => vpEl.querySelectorAll('.wire.drop-hot').forEach(x => x.classList.remove('drop-hot'));
   wrapEl.addEventListener('dragover', e => {
-    if (!e.dataTransfer.types.includes('application/x-cc-item')) return;
+    const types = e.dataTransfer.types;
+    const isMon = types.includes('application/x-cc-monitor'), isBlk = types.includes('application/x-cc-block');
+    if (isMon || isBlk) {
+      e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+      // highlight a user snapshot bank under the pointer: drop there to enrol
+      clearBankHot();
+      const bank = snapBankAt(e);
+      if (bank && bank.id !== 'Global' && bank.g) { bank.g.classList.add('drop-hot'); dropBankEl = bank.g; }
+      return;
+    }
+    if (!types.includes('application/x-cc-item')) return;
     e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
     clearHotWire();
     const w = wireUnder(e);
     if (w) wireEls.find(x => x.w.ref === w.ref)?.vis.classList.add('drop-hot');
   });
-  wrapEl.addEventListener('dragleave', clearHotWire);
+  wrapEl.addEventListener('dragleave', () => { clearHotWire(); clearBankHot(); });
   wrapEl.addEventListener('drop', e => {
+    const mon = e.dataTransfer.getData('application/x-cc-monitor');
+    const blk = e.dataTransfer.getData('application/x-cc-block');
+    if (mon || blk) {
+      e.preventDefault(); clearHotWire(); clearBankHot();
+      const bank = snapBankAt(e);
+      if (blk) { // a whole block: only meaningful dropped on a bank
+        try { const m = JSON.parse(blk); if (bank) enrolInBank(bank, m.id); else api.toast('Drop a block on a snapshot bank to add all its controls.'); } catch (err) { console.error(err); }
+        return;
+      }
+      try { const m = JSON.parse(mon);
+        if (bank) { enrolInBank(bank, m.bind); return; } // drop a control on a bank → enrol it
+        const p = toWorld(e); addMonitorAt(m.bind, m.label, { x: p.x - 72, y: p.y - 14 });
+      } catch (err) { console.error(err); }
+      return;
+    }
     const raw = e.dataTransfer.getData('application/x-cc-item'); if (!raw) return;
     e.preventDefault(); clearHotWire();
     const it = JSON.parse(raw), p = toWorld(e), w = wireUnder(e), pins = itemPins(it);
@@ -1487,7 +1646,7 @@ export function renderSchematic(main, theApi) {
     h('button', { class: 'ghost small', title: 'Redo (⇧⌘Z)', onclick: () => onKey({ type: 'keydown', key: 'z', metaKey: true, shiftKey: true, preventDefault() {}, target: document.body }) }, 'Redo'));
   pagesEl = h('div', { class: 'schem-pages' });
   const pv = pageViews()[curPage()]; if (pv) Object.assign(view, pv);
-  wrapEl.append(svgEl, tools, pagesEl);
+  wrapEl.append(svgEl, monLayer, tools, pagesEl);
   const center = h('div', { class: 'col fill', style: { position: 'relative', overflow: 'hidden' } }, wrapEl);
 
   propsEl = h('div', { class: 'col right', style: { width: '340px' } });

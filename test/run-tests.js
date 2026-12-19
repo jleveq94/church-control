@@ -4,6 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fakeGlobalCache } from '../server/emulators/globalcache.js';
 import { fakeWattBox, fakeExtron, fakeShelly, fakePjlink, fakeSacnNode } from '../server/emulators/devices.js';
 import { prontoToGc } from '../server/drivers/globalcache.js';
+import * as snapshotDriver from '../server/drivers/snapshot.js';
 import net from 'node:net';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
@@ -108,6 +109,34 @@ ok(mid < 6 && mid > -20, `ramped recall passes through in-between values (${mid?
 ok(await waitFor(() => val('Stage.gain.4') === -20, 3000), 'ramp lands on the saved value');
 wsSend({ t: 'set', addr: 'Scenes.ramp', value: 0 });
 
+console.log('Snapshots: Load next / previous');
+wsSend({ t: 'set', addr: 'Scenes.load.1', value: true });
+await waitFor(() => val('Stage.gain.4') === -20);
+wsSend({ t: 'set', addr: 'Scenes.load_next', value: true });
+ok(await waitFor(() => val('Stage.gain.4') === 6), 'Load next recalls the following snapshot');
+wsSend({ t: 'set', addr: 'Scenes.load_previous', value: true });
+ok(await waitFor(() => val('Stage.gain.4') === -20), 'Load previous recalls the one before');
+wsSend({ t: 'set', addr: 'Scenes.load_previous', value: true });
+await sleep(150);
+ok(val('Stage.gain.4') === -20, 'Load previous stops at the first snapshot (no wrap)');
+
+console.log('Global snapshot bank (built in, like Q-SYS)');
+const liveMeta = await fetch(`${base}/api/live`).then(r => r.json());
+const gmeta = (Array.isArray(liveMeta) ? liveMeta : []).find(c => c.id === 'Global');
+const gnames = gmeta ? gmeta.controls.map(c => c.name) : [];
+ok(!!gmeta, 'Global component is injected into the running design');
+ok(gnames.includes('load_next') && gnames.includes('load_previous') && gnames.includes('save.1'), 'Global has Load next / previous and save slots');
+ok(!gnames.includes('ramp'), 'Global has no ramp control (captures instantly, like Q-SYS)');
+wsSend({ t: 'set', addr: 'Stage.gain.5', value: -5 });
+await waitFor(() => val('Stage.gain.5') === -5);
+wsSend({ t: 'set', addr: 'Global.save.1', value: true });
+ok(await waitFor(() => val('Global.state.1') === 2), 'Global save captures the whole design');
+wsSend({ t: 'set', addr: 'Stage.gain.5', value: 3 });
+await waitFor(() => val('Stage.gain.5') === 3);
+ok(await waitFor(() => val('Global.state.1') === 3), 'a changed control marks the Global snapshot "changed"');
+wsSend({ t: 'set', addr: 'Global.load.1', value: true });
+ok(await waitFor(() => val('Stage.gain.5') === -5), 'Global load restores a control in another component');
+
 console.log('QRC-compatible API (what Companion / Crestron would use)');
 const qrc = await qrcClient(QRC);
 ok(qrc.first?.method === 'EngineStatus', 'sends EngineStatus on connect');
@@ -203,6 +232,149 @@ console.log('Editing the Core from other computers');
   const forced = await save(`?base=${v0}&force=1`, cur, 'Booth iMac');
   ok(forced.status === 200 && (await fetch(`${base}/api/design`).then(r => r.json())).deployedBy === 'Booth iMac', 'replacing it on purpose (force) works and records who saved');
   ok((await save('', cur)).status === 200, 'a save without a base version (scripts, older designers) still works');
+}
+
+console.log('Crestron TSW panels (CH5 shell)');
+{
+  const ssh2mod = await import('ssh2'); const { Server: SshServer, utils: sshUtils } = ssh2mod.default || ssh2mod;
+  const cryptoMod = await import('node:crypto');
+  const zlibMod = await import('node:zlib');
+  // read a zip: name -> Buffer
+  const unzip = buf => {
+    const out = {}; let e = buf.length - 22;
+    while (buf.readUInt32LE(e) !== 0x06054b50) e--;
+    let off = buf.readUInt32LE(e + 16);
+    for (let i = 0; i < buf.readUInt16LE(e + 10); i++) {
+      const method = buf.readUInt16LE(off + 10), csize = buf.readUInt32LE(off + 20), nlen = buf.readUInt16LE(off + 28), xlen = buf.readUInt16LE(off + 30), clen = buf.readUInt16LE(off + 32), loc = buf.readUInt32LE(off + 42);
+      const name = buf.toString('utf8', off + 46, off + 46 + nlen);
+      const start = loc + 30 + buf.readUInt16LE(loc + 26) + buf.readUInt16LE(loc + 28);
+      const body = buf.subarray(start, start + csize);
+      out[name] = method === 8 ? zlibMod.inflateRawSync(body) : Buffer.from(body);
+      off += 46 + nlen + xlen + clen;
+    }
+    return out;
+  };
+  const dz = structuredClone(design);
+  dz.stations = [{ id: 'Booth', name: 'Sound booth', panelId: dz.panels[0].id }];
+  ok((await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(dz) }).then(r => r.json())).ok, 'deploy a design with a Booth station');
+  const addrs = await fetch(`${base}/api/crestron/addresses`).then(r => r.json());
+  ok(addrs.addresses.length > 0 && addrs.addresses.every(a => /^http:\/\/[^/]+:\d+$/.test(a)), `the Core suggests addresses panels can reach it on (${addrs.addresses.join(', ')})`);
+  const r = await fetch(`${base}/api/crestron/ch5z?station=Booth&core=192.168.51.20`);
+  const buf = Buffer.from(await r.arrayBuffer());
+  ok(r.status === 200 && /filename="ChurchControl-Booth\.ch5z"/.test(r.headers.get('content-disposition')), 'download ChurchControl-Booth.ch5z for the station');
+  const outer = unzip(buf), inner = outer['ChurchControl-Booth.ch5'] && unzip(outer['ChurchControl-Booth.ch5']);
+  const man = outer['ChurchControl-Booth_manifest.json'] && JSON.parse(outer['ChurchControl-Booth_manifest.json']);
+  ok(inner && man && man.projectname === 'ChurchControl-Booth.ch5' && man['sha-256'] === cryptoMod.createHash('sha256').update(outer['ChurchControl-Booth.ch5']).digest('hex'), 'the .ch5z holds the project (.ch5) and a manifest with its SHA-256, as Crestron\'s ch5-cli makes them');
+  ok(inner && String(inner['appui/manifest']) === 'apptype:ch5' && String(inner['index.html']).includes('"url":"http://192.168.51.20:' + HTTP + '/p/Booth?shell=ch5"'), 'the project is a CH5 app whose page frames this Core\'s Booth station');
+  ok(!/=>|\bconst\b|\blet\b|`/.test(String(inner['index.html']).split('<script>')[1]), 'the shell\'s script is plain ES5, for old panel firmware');
+  // a fake TSW: SSH + SFTP, user admin / secret
+  const hostKey = cryptoMod.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'pkcs1', format: 'pem' } }).privateKey;
+  const panel = { files: {}, commands: [], dirs: [] };
+  const STATUS = sshUtils.sftp.STATUS_CODE;
+  const tsw = new SshServer({ hostKeys: [hostKey] }, client => {
+    client.on('authentication', ctx => (ctx.method === 'password' && ctx.username === 'admin' && ctx.password === 'secret' ? ctx.accept() : ctx.reject(['password'])));
+    client.on('session', accept => {
+      const session = accept();
+      session.on('exec', (acc, _rej, info) => { const st = acc(); panel.commands.push(info.command); st.write('Project load started\r\n'); st.exit(0); st.end(); });
+      session.on('sftp', acc => {
+        const sftp = acc(); const open = new Map(); let next = 0;
+        sftp.on('MKDIR', (id, path) => { panel.dirs.push(path); sftp.status(id, STATUS.OK); });
+        sftp.on('OPEN', (id, path) => { const h = Buffer.alloc(4); h.writeUInt32BE(next, 0); open.set(next++, { path, chunks: [] }); sftp.handle(id, h); });
+        sftp.on('WRITE', (id, handle, offset, data) => { open.get(handle.readUInt32BE(0)).chunks.push(Buffer.from(data)); sftp.status(id, STATUS.OK); });
+        sftp.on('FSTAT', (id) => sftp.attrs(id, { mode: 0o100644, size: 0, uid: 0, gid: 0, atime: 0, mtime: 0 }));
+        sftp.on('CLOSE', (id, handle) => { const f = open.get(handle.readUInt32BE(0)); if (f) panel.files[f.path] = Buffer.concat(f.chunks); sftp.status(id, STATUS.OK); });
+      });
+    });
+  });
+  await new Promise(res => tsw.listen(0, '127.0.0.1', res));
+  const tswPort = tsw.address().port;
+  const send = body => fetch(`${base}/api/crestron/send`, { method: 'POST', body: JSON.stringify({ station: 'Booth', host: '127.0.0.1', port: tswPort, core: 'http://192.168.51.20', ...body }) }).then(x => x.json());
+  const bad = await send({ username: 'admin', password: 'wrong' });
+  ok(!bad.ok && /refused user "admin"/.test(bad.error), `a wrong panel password is reported plainly ("${bad.error}")`);
+  const sent = await send({ username: 'admin', password: 'secret' });
+  const up = panel.files['display/ChurchControl-Booth.ch5z'];
+  ok(sent.ok && up && up.length > 500 && unzip(up)['ChurchControl-Booth_manifest.json'], `Send to panel uploads the project to the panel's display folder (${up ? up.length : 0} bytes)`);
+  ok(panel.commands.includes('projectload') && sent.log.some(l => l.includes('Project load started')), 'then tells the panel to load it (projectload)');
+  const off = await fetch(`${base}/api/crestron/send`, { method: 'POST', body: JSON.stringify({ station: 'Booth', host: '127.0.0.1', port: 1, username: 'admin', password: 'x' }) }).then(x => x.json());
+  ok(!off.ok && /SSH|refused|No answer/i.test(off.error), `a panel that isn't answering is reported plainly ("${off.error}")`);
+  tsw.close();
+}
+
+console.log('Crestron panels (auto-enroll)');
+{
+  const cryptoMod = await import('node:crypto');
+  const zlibMod = await import('node:zlib');
+  const unzip = buf => {
+    const out = {}; let e = buf.length - 22;
+    while (buf.readUInt32LE(e) !== 0x06054b50) e--;
+    let off = buf.readUInt32LE(e + 16);
+    for (let i = 0; i < buf.readUInt16LE(e + 10); i++) {
+      const method = buf.readUInt16LE(off + 10), csize = buf.readUInt32LE(off + 20), nlen = buf.readUInt16LE(off + 28), xlen = buf.readUInt16LE(off + 30), clen = buf.readUInt16LE(off + 32), loc = buf.readUInt32LE(off + 42);
+      const name = buf.toString('utf8', off + 46, off + 46 + nlen);
+      const start = loc + 30 + buf.readUInt16LE(loc + 26) + buf.readUInt16LE(loc + 28);
+      out[name] = method === 8 ? zlibMod.inflateRawSync(buf.subarray(start, start + csize)) : Buffer.from(buf.subarray(start, start + csize));
+      off += 46 + nlen + xlen + clen;
+    }
+    return out;
+  };
+  const listPanels = () => fetch(`${base}/api/crestron/panels`).then(r => r.json()).then(j => j.panels);
+  const enroll = token => fetch(`${base}/api/crestron/enroll?token=${token}`).then(r => r.json());
+
+  // Add a panel the "download / load by hand" way (no SSH): the Core mints a token for it.
+  const added = await fetch(`${base}/api/crestron/panels/add`, { method: 'POST', body: JSON.stringify({ label: 'Lobby TSW', core: 'http://192.168.51.20' }) }).then(r => r.json());
+  ok(added.ok && /^[0-9a-f]{16}$/.test(added.token) && added.download.includes(added.token), 'adding a panel mints a token and a bootstrap download link');
+  const token = added.token;
+  ok((await listPanels()).some(p => p.token === token && p.label === 'Lobby TSW' && !p.online && !p.station), 'the new panel is listed, offline and unassigned');
+
+  const bz = await fetch(`${base}/api/crestron/bootstrap?token=${token}&core=192.168.51.20`);
+  const boot = Buffer.from(await bz.arrayBuffer());
+  const bInner = unzip(boot)[`ChurchControl-Panel-${token}.ch5`];
+  ok(bz.status === 200 && /filename="ChurchControl-Panel-/.test(bz.headers.get('content-disposition')) && bInner, 'the bootstrap .ch5z downloads as a CH5 project');
+  ok(String(unzip(bInner)['index.html']).includes(`/enroll?token=${token}`), 'the bootstrap frames the Core\'s enrollment page for this panel (no station baked in)');
+
+  ok((await enroll('deadbeefdeadbeef')).known === false, 'a panel the Core doesn\'t know enrolls as unknown (set it up first)');
+  const h1 = await enroll(token);
+  ok(h1.known && h1.station === '' && h1.label === 'Lobby TSW', 'our panel\'s heartbeat says it\'s known but not yet assigned to a station');
+  ok((await listPanels()).find(p => p.token === token).online, 'after a heartbeat the panel shows online');
+
+  const badAssign = await fetch(`${base}/api/crestron/panels/assign`, { method: 'POST', body: JSON.stringify({ token, station: 'Nope' }) }).then(r => r.json());
+  ok(!badAssign.ok, 'you can\'t assign a panel to a station that doesn\'t exist');
+  ok((await fetch(`${base}/api/crestron/panels/assign`, { method: 'POST', body: JSON.stringify({ token, station: 'Booth' }) }).then(r => r.json())).ok, 'assign the panel to the Booth station');
+  const h2 = await enroll(token);
+  ok(h2.station === 'Booth' && h2.stationName === 'Sound booth', 'now the panel\'s heartbeat tells it to show the Booth station (switched live, no re-load)');
+
+  ok((await fetch(`${base}/api/crestron/panels/label`, { method: 'POST', body: JSON.stringify({ token, label: 'Narthex' }) }).then(r => r.json())).ok && (await enroll(token)).label === 'Narthex', 'renaming the panel sticks');
+
+  ok((await fetch(`${base}/api/crestron/panels/forget`, { method: 'POST', body: JSON.stringify({ token }) }).then(r => r.json())).ok, 'forget the panel');
+  ok((await enroll(token)).known === false && !(await listPanels()).some(p => p.token === token), 'a forgotten panel is gone and enrolls as unknown again');
+
+  // Add a panel over the network (SSH): a fake TSW that also answers `hostname`.
+  const hostKey = cryptoMod.generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'pkcs1', format: 'pem' } }).privateKey;
+  const ssh2mod = await import('ssh2'); const { Server: SshServer, utils: sshUtils } = ssh2mod.default || ssh2mod;
+  const STATUS = sshUtils.sftp.STATUS_CODE;
+  const panel = { files: {} };
+  const tsw = new SshServer({ hostKeys: [hostKey] }, client => {
+    client.on('authentication', ctx => (ctx.method === 'password' && ctx.username === 'admin' && ctx.password === 'secret' ? ctx.accept() : ctx.reject(['password'])));
+    client.on('session', accept => {
+      const session = accept();
+      session.on('exec', (acc, _r, info) => { const st = acc(); st.write(/hostname/.test(info.command) ? 'tsw-lobby\r\n' : 'Project load started\r\n'); st.exit(0); st.end(); });
+      session.on('sftp', acc => {
+        const sftp = acc(); const open = new Map(); let next = 0;
+        sftp.on('MKDIR', id => sftp.status(id, STATUS.OK));
+        sftp.on('OPEN', (id, path) => { const h = Buffer.alloc(4); h.writeUInt32BE(next, 0); open.set(next++, { path, chunks: [] }); sftp.handle(id, h); });
+        sftp.on('WRITE', (id, handle, _o, data) => { open.get(handle.readUInt32BE(0)).chunks.push(Buffer.from(data)); sftp.status(id, STATUS.OK); });
+        sftp.on('FSTAT', id => sftp.attrs(id, { mode: 0o100644, size: 0, uid: 0, gid: 0, atime: 0, mtime: 0 }));
+        sftp.on('CLOSE', (id, handle) => { const f = open.get(handle.readUInt32BE(0)); if (f) panel.files[f.path] = Buffer.concat(f.chunks); sftp.status(id, STATUS.OK); });
+      });
+    });
+  });
+  await new Promise(res => tsw.listen(0, '127.0.0.1', res));
+  const net = await fetch(`${base}/api/crestron/panels/add`, { method: 'POST', body: JSON.stringify({ label: 'over the wire', host: '127.0.0.1', port: tsw.address().port, username: 'admin', password: 'secret', core: 'http://192.168.51.20' }) }).then(r => r.json());
+  const upKey = Object.keys(panel.files).find(k => k.startsWith('display/ChurchControl-Panel-'));
+  ok(net.ok && upKey && unzip(panel.files[upKey])[`ChurchControl-Panel-${net.token}.ch5`], 'Add over the network sends the bootstrap to the panel over SSH');
+  ok((await listPanels()).find(p => p.token === net.token).host === 'tsw-lobby', 'the Core reads the panel\'s host name while it\'s connected, to label it');
+  tsw.close();
+  await fetch(`${base}/api/crestron/panels/forget`, { method: 'POST', body: JSON.stringify({ token: net.token }) });
 }
 
 console.log('System mute');
@@ -562,6 +734,91 @@ console.log('Emulate mode (no Mac mini, Dante or devices)');
   if (failed) console.log(elog.split('\n').slice(-15).join('\n'));
   try { fs.rmSync(EDATA, { recursive: true, force: true }); } catch {}
 }
+// ---- snapshot driver, in process: write-protect, scene mode, Global auto-save ----
+// A tiny fake engine, so the fast corner cases don't need a whole running Core.
+console.log('Snapshot driver: write-protect, scene mode, auto-save');
+{
+  const mkEngine = () => {
+    const comps = new Map();
+    const emitter = {};
+    const listeners = [];
+    const eng = {
+      components: comps,
+      defineControl(id, name, spec) { const c = comps.get(id) || comps.set(id, { id, type: 'custom', controls: new Map() }).get(id); c.controls.set(name, { name, value: spec.value ?? (spec.type === 'bool' ? false : spec.type === 'string' ? '' : 0), mode: spec.mode || 'rw', type: spec.type, ...spec }); },
+      addComp(id, type, controls) { const c = { id, type, controls: new Map() }; for (const [n, s] of Object.entries(controls)) c.controls.set(n, { name: n, value: s.value ?? 0, mode: s.mode || 'rw', type: s.type || 'float', ...s }); comps.set(id, c); },
+      getMeta(a) { const [id, ...r] = a.split('.'); return comps.get(id)?.controls.get(r.join('.')); },
+      update(a, v) { const m = eng.getMeta(a); if (m) m.value = v; },
+      set(a, v) { const m = eng.getMeta(a); if (!m) return; m.value = v; for (const fn of listeners) fn(a); },
+      on(_e, fn) { listeners.push(fn); },
+      off(_e, fn) { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); },
+    };
+    return eng;
+  };
+  const mkBank = (cfg, members) => {
+    const eng = mkEngine();
+    eng.addComp('A', 'custom', { gain: { type: 'float', value: 0, min: -60, max: 12 }, mute: { type: 'bool', value: false }, go: { type: 'trigger' }, level: { type: 'float', mode: 'r', value: 7 } });
+    const comp = { id: 'Bank', type: 'snapshot-bank' };
+    const store = {};
+    const drv = snapshotDriver.create(eng, comp, { count: 4, ramp: 0, members, ...cfg }, { state: store, persist() {}, log() {} });
+    drv.start();
+    return { eng, drv, store };
+  };
+
+  // Write-protect: Save is blocked until you unlock it.
+  {
+    const { eng, drv } = mkBank({ mode: 'write-protect' }, ['A.gain']);
+    ok(eng.getMeta('Bank.write_protect')?.value === true, 'a write-protect bank starts protected');
+    eng.set('A.gain', -10);
+    drv.onSet('save.1');
+    ok(eng.getMeta('Bank.state.1').value === 0, 'Save does nothing while protected');
+    eng.getMeta('Bank.write_protect').value = false; // unlock
+    drv.onSet('save.1');
+    ok(eng.getMeta('Bank.state.1').value === 2, 'Save stores once unlocked');
+    eng.set('A.gain', 3); drv.onSet('load.1');
+    ok(eng.getMeta('A.gain').value === -10, 'Load recalls the saved value');
+  }
+
+  // Scene mode: loading a different scene saves the one showing first.
+  {
+    const { eng, drv } = mkBank({ mode: 'scene' }, ['A.gain']);
+    eng.getMeta('Bank.write_protect').value = false;
+    eng.set('A.gain', -10); drv.onSet('save.1');       // scene 1 = -10
+    eng.set('A.gain', 4); drv.onSet('save.2');         // scene 2 = 4 (and now showing scene 2)
+    drv.onSet('load.1');                               // scene mode re-saves scene 2 (= 4), loads scene 1
+    ok(eng.getMeta('A.gain').value === -10, 'loading scene 1 recalls its value');
+    eng.set('A.gain', -2);                             // nudge scene 1 live
+    drv.onSet('load.2');                               // scene mode saves scene 1 (= -2) before loading 2
+    ok(eng.getMeta('A.gain').value === 4, 'loading scene 2 recalls its value');
+    drv.onSet('load.1');
+    ok(eng.getMeta('A.gain').value === -2, 'scene mode saved the live change into scene 1 before leaving it');
+  }
+
+  // Trigger controls are never captured.
+  {
+    const { eng, drv, store } = mkBank({}, ['A']);
+    eng.set('A.gain', 5); drv.onSet('save.1');
+    ok(!('A.go' in store.snapshots[1]) && 'A.gain' in store.snapshots[1] && !('A.level' in store.snapshots[1]), 'a snapshot captures read/write controls only (no triggers, no read-only)');
+  }
+
+  // Global bank: captures everything and auto-saves the loaded snapshot after a change.
+  await (async () => {
+    const eng = mkEngine();
+    eng.addComp('A', 'custom', { gain: { type: 'float', value: 0 }, mute: { type: 'bool', value: false } });
+    eng.addComp('B', 'custom', { level: { type: 'float', value: 1 } });
+    const store = {};
+    const drv = snapshotDriver.create(eng, { id: 'G', type: 'snapshot-bank' }, { global: true, autosave: true, autosaveMs: 40, count: 4 }, { state: store, persist() {}, log() {} });
+    drv.start();
+    ok(eng.getMeta('G.ramp') === undefined && eng.getMeta('G.load_next') !== undefined, 'the Global bank has no ramp but does have Load next');
+    eng.set('A.gain', 2); eng.set('B.level', 9);
+    drv.onSet('save.1');
+    ok(store.snapshots[1]['A.gain'] === 2 && store.snapshots[1]['B.level'] === 9, 'Global captures controls across every component');
+    eng.set('A.gain', 8);                 // change a member: should auto-save ~40 ms later
+    await sleep(120);
+    ok(store.snapshots[1]['A.gain'] === 8, 'the loaded Global snapshot auto-saves after a change');
+    drv.stop();
+  })();
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) { console.log('\nServer log:\n' + serverLog.split('\n').slice(-30).join('\n')); }
 try { fs.rmSync(DATA, { recursive: true, force: true }); } catch {}

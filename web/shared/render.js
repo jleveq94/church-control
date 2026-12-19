@@ -52,14 +52,14 @@ export function renderElement(el, ctx) {
     node.addEventListener('pointerdown', e => {
       if (!interactive) return;
       e.preventDefault();
-      node.setPointerCapture?.(e.pointerId);
+      if (node.setPointerCapture) node.setPointerCapture(e.pointerId);
       node.classList.add('pressed');
-      down?.(e);
+      if (down) down(e);
     });
     const end = e => {
       if (!node.classList.contains('pressed')) return;
       node.classList.remove('pressed');
-      up?.(e);
+      if (up) up(e);
     };
     node.addEventListener('pointerup', end);
     node.addEventListener('pointercancel', end);
@@ -136,7 +136,7 @@ export function renderElement(el, ctx) {
     }
     case 'value': {
       if (st.background) node.style.background = st.background;
-      update = () => { node.textContent = `${el.label ? el.label + ' ' : ''}${state.s ?? ''}`; };
+      update = () => { node.textContent = `${el.label ? el.label + ' ' : ''}${state.s == null ? '' : state.s}`; };
       break;
     }
     case 'led': {
@@ -153,9 +153,9 @@ export function renderElement(el, ctx) {
     case 'nav': {
       node.textContent = el.label || el.page || 'Page';
       node.style.background = offColor;
-      const refresh = () => { const on = ctx.currentPage?.() === el.page; node.style.background = on ? onColor : offColor; };
+      const refresh = () => { const on = (ctx.currentPage ? ctx.currentPage() : undefined) === el.page; node.style.background = on ? onColor : offColor; };
       node.cc_refreshNav = refresh;
-      press(() => { if (el.page) ctx.navigate?.(el.page); });
+      press(() => { if (el.page && ctx.navigate) ctx.navigate(el.page); });
       refresh();
       break;
     }

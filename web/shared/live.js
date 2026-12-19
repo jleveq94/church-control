@@ -10,23 +10,23 @@ export class Live {
     const ws = this.ws = new WebSocket(this.wsUrl);
     ws.onopen = () => {
       this.delay = 500;
-      this.onStatus?.(true);
+      if (this.onStatus) this.onStatus(true);
       ws.send(JSON.stringify({ t: 'hello', ...this.hello }));
       if (this.all || this.subs.size) ws.send(JSON.stringify({ t: 'sub', all: this.all, addrs: [...this.subs] }));
     };
     ws.onmessage = ev => {
-      let m; try { m = JSON.parse(ev.data); } catch { return; }
-      if (m.t === 'vals') this.onVals?.(m.vals);
-      else this.onMessage?.(m);
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.t === 'vals') { if (this.onVals) this.onVals(m.vals); }
+      else if (this.onMessage) this.onMessage(m);
     };
     ws.onclose = () => {
-      this.onStatus?.(false);
+      if (this.onStatus) this.onStatus(false);
       setTimeout(() => this.connect(), this.delay);
       this.delay = Math.min(5000, this.delay * 2);
     };
     ws.onerror = () => {};
   }
-  send(msg) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(msg)); }
+  send(msg) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(msg)); }
   subscribe(addrs) {
     const fresh = addrs.filter(a => a && !this.subs.has(a));
     fresh.forEach(a => this.subs.add(a));

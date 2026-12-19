@@ -34,7 +34,10 @@ cp package.json README.md BLOCKS.md "$A/"
 cp -R server web blocks "$A/"
 [ -d designs ] && cp -R designs "$A/"
 mkdir -p "$A/engine/build" && cp engine/build/ccaudio "$A/engine/build/"
-mkdir -p "$A/node_modules" && cp -R node_modules/ws "$A/node_modules/"
+mkdir -p "$A/node_modules"
+# ws for WebSockets; ssh2 (pure JS) and its deps for "Send to Crestron panel".
+# ssh2's optional native add-ons (cpu-features, nan, buildcheck) stay out: it works without them.
+for m in ws ssh2 asn1 safer-buffer bcrypt-pbkdf tweetnacl; do cp -R "node_modules/$m" "$A/node_modules/"; done
 find "$A" -name .DS_Store -delete
 
 echo "== Launcher"
