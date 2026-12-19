@@ -10,6 +10,7 @@ import { LOGIC_LABELS, LOGIC_GATES } from './catalog.js';
 
 const collapsed = new Map(); // section title -> true when closed
 let search = '';
+let descHidden = (() => { try { return localStorage.getItem('cc-pg-desc-hidden') === '1'; } catch { return false; } })();
 
 const cfgProp = (key, label, desc, more = {}) => ({ key, label, desc, get: o => o.config?.[key], set: (o, v) => { (o.config ||= {})[key] = v; }, ...more });
 
@@ -231,8 +232,12 @@ export function renderProperties(container, nodes, ctx) {
   const { h } = ctx;
   const objs = nodes.map(n => n.obj);
   const sections = sectionsFor(nodes, ctx);
-  const desc = h('div', { class: 'pg-desc' });
-  const showDesc = (title, text) => { desc.innerHTML = ''; desc.append(h('div', { class: 'pg-desc-title' }, title), h('div', { class: 'pg-desc-text' }, text || '')); };
+  const descTitle = h('div', { class: 'pg-desc-title' });
+  const descText = h('div', { class: 'pg-desc-text' });
+  const descHead = h('div', { class: 'pg-desc-head', title: 'Property help — click to show or hide, for more room to edit' }, h('span', { class: 'pg-caret' }, '▾'), descTitle);
+  const desc = h('div', { class: `pg-desc${descHidden ? ' collapsed' : ''}` }, descHead, descText);
+  descHead.addEventListener('click', () => { descHidden = !descHidden; desc.classList.toggle('collapsed', descHidden); try { localStorage.setItem('cc-pg-desc-hidden', descHidden ? '1' : '0'); } catch {} });
+  const showDesc = (title, text) => { descTitle.textContent = title || ''; descText.textContent = text || ''; };
   const idle = () => showDesc(ctx.description.title, ctx.description.text);
   idle();
 
