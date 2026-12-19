@@ -43,6 +43,8 @@ let draftTimer = 0;
 function writeDraft() { clearTimeout(draftTimer); draftTimer = 0; try { design.name = $('#designName').value || design.name; localStorage.setItem(DRAFT_KEY, JSON.stringify({ design, baseVersion, savedAt: Date.now() })); } catch {} }
 function saveDraft() { clearTimeout(draftTimer); draftTimer = setTimeout(writeDraft, 400); }
 function clearDraft() { clearTimeout(draftTimer); try { localStorage.removeItem(DRAFT_KEY); } catch {} }
+// The Mac app asks this before it closes the designer window or quits.
+window.ccHasUnsavedChanges = () => dirty;
 function readDraft() { try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch { return null; } }
 function setDirty(v) {
   dirty = v;
@@ -63,10 +65,24 @@ function markDirty() { if (design) syncFlags(design); setDirty(true); saveDraft(
 function compDef(id) { return design.components.find(c => c.id === id); }
 function liveComp(id) { return live.find(c => c.id === id); }
 
+// System mute: a red badge in the header while every Dante output is muted; click it to unmute.
+function paintSystemMute(on) {
+  let b = document.getElementById('sysMuteBadge');
+  if (!on) { b?.remove(); return; }
+  if (b) return;
+  b = document.createElement('button');
+  b.id = 'sysMuteBadge'; b.className = 'sysmute-badge'; b.textContent = 'SYSTEM MUTE';
+  b.title = 'Every Dante output is muted (Core → System mute). Click to unmute.';
+  b.onclick = () => { if (confirm('Unmute all Dante outputs?')) liveConn.send({ t: 'set', addr: 'Core.system_mute', value: false }); };
+  (document.getElementById('emuBadge') || document.querySelector('header .brand')).after(b);
+}
+
 // ---------- data ----------
 async function loadAll() {
   info = await fetch('/api/info').then(r => r.json()).catch(() => info);
   document.body.classList.toggle('emulating', !!info.emulate);
+  paintWhere();
+  if (remoteCore && !info.emulate && info.name) document.title = `${info.name} · Church Control`;
   if (info.emulate && !document.getElementById('emuBadge')) {
     const b = document.createElement('span');
     b.id = 'emuBadge'; b.className = 'emu-badge'; b.textContent = 'EMULATING';
@@ -181,11 +197,17 @@ function refreshLists() {
 // Q-SYS "Save to Core & Run": send the design to the Core and run it.
 async function deploy() {
   design.name = $('#designName').value || 'Untitled design';
-  const core = await fetch('/api/design').then(r => r.json()).catch(() => null);
-  if (core && baseVersion != null && core.version != null && core.version !== baseVersion &&
-    !confirm(`The Core's design has changed since you loaded it: it now runs version ${core.version}${core.deployedAt ? `, saved ${new Date(core.deployedAt).toLocaleString()}` : ''}, and you started from version ${baseVersion}.\n\nReplace it with your design?`)) return;
   deploying = true;
-  const r = await fetch('/api/design', { method: 'PUT', body: JSON.stringify(design) }).finally(() => setTimeout(() => { deploying = false; }, 1500));
+  const put = force => fetch(`/api/design?base=${baseVersion ?? ''}${force ? '&force=1' : ''}`, { method: 'PUT', headers: { 'X-CC-Client': CLIENT_NAME }, body: JSON.stringify(design) });
+  let r = await put(false).catch(() => null);
+  if (r?.status === 409) {
+    // Someone else (another Mac, or another window) saved to the Core after this design was loaded.
+    const c = await r.json();
+    if (!confirm(`The Core's design has changed since you loaded it: it now runs version ${c.version}${c.deployedBy ? `, saved from ${c.deployedBy}` : ''}${c.deployedAt ? ` at ${new Date(c.deployedAt).toLocaleString()}` : ''}. You started from version ${baseVersion}.\n\nOK: replace it with your design (their changes are lost).\nCancel: keep editing (Load from Core shows theirs, but throws yours away; File → Save design to file keeps a copy of yours first).`)) { deploying = false; return; }
+    r = await put(true).catch(() => null);
+  }
+  setTimeout(() => { deploying = false; }, 1500);
+  if (!r) { toast(`Couldn't reach the Core${info.name ? ` "${info.name}"` : ''}. Your changes are kept here as a draft.`, true, 7000); return; }
   const res = await r.json();
   if (!res.ok) { toast(res.errors?.join(' ') || 'Not saved to the Core.', true, 7000); return; }
   design.version = res.version; baseVersion = res.version;
@@ -196,10 +218,35 @@ async function deploy() {
   toast(res.warnings?.length ? `Saved to the Core and running (version ${res.version}), with ${res.warnings.length} warning(s). Click "Check design" to see them.` : `Saved to the Core and running (version ${res.version}). Panels reload automatically.`);
 }
 
+// Who this designer is, so other designers open on the same Core can see it. The Mac app sets
+// window.ccClientName to the computer's name; in a browser it's the browser and system.
+const CLIENT_NAME = window.ccClientName || (() => {
+  const ua = navigator.userAgent, os = /iPad/.test(ua) ? 'iPad' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows PC' : /Android/.test(ua) ? 'Android' : /Linux/.test(ua) ? 'Linux PC' : 'computer';
+  const br = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'a browser';
+  return `${br} on a ${os}`;
+})();
+const CLIENT_ID = (() => { try { let id = sessionStorage.getItem('cc-client-id'); if (!id) sessionStorage.setItem('cc-client-id', id = Math.random().toString(36).slice(2, 10)); return id; } catch { return Math.random().toString(36).slice(2, 10); } })();
+const remoteCore = !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+
+// Header: which Core this designer edits (when it's another computer) and who else has it open.
+let otherDesigners = [];
+function paintWhere() {
+  const el = document.getElementById('whereBadge') || (() => {
+    const b = document.createElement('span'); b.id = 'whereBadge'; b.className = 'where-badge';
+    document.getElementById('conn').before(b); return b;
+  })();
+  el.innerHTML = '';
+  if (remoteCore && !info.emulate) el.append(h('span', { class: 'where-core', title: `This designer edits the Core at ${location.host}. Save to Core & Run sends your changes there.` }, `⇄ ${info.name || location.hostname}`));
+  if (otherDesigners.length) el.append(h('span', { class: 'where-others', title: `Also open on:\n${otherDesigners.map(d => `• ${d.name}${d.ip ? ` (${d.ip.replace(/^::ffff:/, '')})` : ''}`).join('\n')}\n\nIf two people change the design, the second to save is asked before replacing the first one's changes.` },
+    `👥 ${otherDesigners.length === 1 ? otherDesigners[0].name : `${otherDesigners.length} others`} also editing`));
+}
+
 const liveConn = new Live({
-  onStatus: ok => { $('#conn').className = `dot ${ok ? 'ok' : 'bad'}`; },
+  hello: { role: 'designer', client: CLIENT_NAME, id: CLIENT_ID },
+  onStatus: ok => { $('#conn').className = `dot ${ok ? 'ok' : 'bad'}`; $('#conn').title = ok ? `Connected to the Core${info.name ? ` "${info.name}"` : ''} (${location.host})` : `Not connected to the Core at ${location.host}: retrying…`; },
   onVals: vals => {
     Object.assign(values, vals);
+    if ('Core.system_mute' in vals) paintSystemMute(!!vals['Core.system_mute'].v);
     for (const [a, pl] of Object.entries(vals)) {
       document.querySelectorAll(`[data-live="${CSS.escape(a)}"]`).forEach(n => { n.textContent = pl.s === '' && typeof pl.v === 'boolean' ? String(pl.v) : (pl.s ?? String(pl.v)); });
       document.querySelectorAll(`[data-livein="${CSS.escape(a)}"]`).forEach(n => n.cc_set?.(pl));
@@ -214,6 +261,7 @@ const liveConn = new Live({
         else toast(`Someone saved version ${core.version} to the Core while you were editing. Load from Core (F8) to get it, or Save to Core & Run (F5) to replace it with yours.`, true, 9000);
       }
     }
+    if (m.t === 'designers') { otherDesigners = (m.list || []).filter(d => d.id !== CLIENT_ID); paintWhere(); }
     if (m.t === 'structure') { await refreshLive(); if (tab === 'devices') render(); else refreshSchematic(); }
     if (m.t === 'drivers') { await reloadDrivers(); if (['schematic', 'blocks', 'devices'].includes(tab)) render(); }
   },
@@ -523,10 +571,13 @@ function configEditor(c) {
     box.append(h('div', { class: 'note' }, 'Panel snapshot buttons: tap loads, hold 2 seconds saves (if allowed). Colors: grey empty, slate saved, blue loaded, amber changed since loading.'));
   }
   if (c.type === 'logic') {
-    box.append(h('div', { class: 'row' }, field('Kind', select(cfg, 'kind', [['flipflop', 'Flip-flop (toggle / set / reset)'], ['delay', 'Delay'], ['and', 'AND'], ['or', 'OR'], ['nand', 'NAND'], ['nor', 'NOR'], ['xor', 'XOR'], ['xnor', 'NOT XOR'], ['oneofn', '1 of N'], ['not', 'NOT'], ['startup', 'Startup trigger']], () => render()))));
+    box.append(h('div', { class: 'row' }, field('Kind', select(cfg, 'kind', [['flipflop', 'Flip-flop (toggle / set / reset)'], ['delay', 'Delay'], ['and', 'AND'], ['or', 'OR'], ['nand', 'NAND'], ['nor', 'NOR'], ['xor', 'XOR'], ['xnor', 'NOT XOR'], ['oneofn', '1 of N'], ['not', 'NOT'], ['startup', 'Startup trigger'], ['sequencer', 'Sequencer (steps in order)'], ['when', 'When (weekly schedule)']], () => render()))));
     if (['and', 'or', 'nand', 'nor', 'xor', 'xnor', 'oneofn'].includes(cfg.kind)) box.append(field('Inputs', text(cfg, 'inputs', { type: 'number', min: 2, max: 64 })));
     if (cfg.kind === 'delay') box.append(h('div', { class: 'row' }, field('On delay (s)', text(cfg, 'onDelay', { type: 'number' })), field('Off delay (s)', text(cfg, 'offDelay', { type: 'number' }))));
     if (cfg.kind === 'startup') box.append(field('Fire this many seconds after boot', text(cfg, 'delay', { type: 'number' })));
+    if (cfg.kind === 'sequencer') box.append(h('div', { class: 'row' }, field('Steps', text(cfg, 'steps', { type: 'number', min: 1, max: 32 })), field('Seconds between steps', text(cfg, 'stepDelay', { type: 'number', min: 0 }))));
+    if (cfg.kind === 'when') box.append(h('div', { class: 'row' }, field('Hour (0–23)', text(cfg, 'hour', { type: 'number', min: 0, max: 23 })), field('Minute', text(cfg, 'minute', { type: 'number', min: 0, max: 59 })), field('Lasts (min)', text(cfg, 'duration', { type: 'number', min: 0 }))),
+      h('div', { class: 'note' }, 'Tick the days in its control panel (double-click it on the schematic) or wire its day pins.'));
   }
   return box;
 }
@@ -674,6 +725,12 @@ async function renderSettings(main) {
   main.append(h('div', { class: 'col fill' }, pad));
   const [cfg, ifs, chk] = await Promise.all([fetch('/api/config').then(r => r.json()), fetch('/api/interfaces').then(r => r.json()), fetch('/api/check').then(r => r.json())]);
   const ifOptions = [['0.0.0.0', 'All ports (testing only)'], ...ifs.map(i => [i.address, `${i.name} · ${i.address}`])];
+  cfg.core ||= {};
+  const port = cfg.control.httpPort || 8080, urls = [info.host, ...(info.addresses || [])].filter(Boolean).map(a => `http://${a}:${port}/designer/`);
+  pad.append(h('h2', {}, 'This Core'),
+    h('div', { class: 'row' }, field('Core name', text(cfg.core, 'name', { placeholder: info.name || 'Sanctuary' }), 'The name other Macs see under File → Connect to a Core.')),
+    h('div', { class: 'note' }, 'Edit this design from another Mac: open the Church Control app there and choose ', h('b', {}, 'Connect to a Core…'), ' (⌘K), then pick this Core. Or open one of these in a browser:',
+      h('div', { style: { marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '2px' } }, urls.map(u => h('code', {}, u)))));
   pad.append(h('h2', {}, 'Network ports'),
     h('div', { class: 'note' }, 'NIC 1 (control) carries panels, the designer, the API and all device control. NIC 2 is reserved for Dante and is never used by this server.'),
     h('div', { class: 'row' }, field('Control port address (NIC 1)', select(cfg.control, 'bindAddress', ifOptions)), field('Dante port address (NIC 2)', select(cfg.dante, 'interfaceAddress', [['', 'Not set'], ...ifs.map(i => [i.address, `${i.name} · ${i.address}`])]))),

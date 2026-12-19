@@ -11,11 +11,45 @@ on:
         required: true
   pull_request:
     paths: ['mac/**', 'server/**', 'engine/**', 'package.json', '.github/workflows/mac-app.yml']
+  push:
+    branches-ignore: [main]
+    paths: ['mac/**', '.github/workflows/mac-app.yml']
 
 permissions:
   contents: write
 
 jobs:
+  notes:
+    # Fills in an empty release description from release-notes/<tag>.md, or release-notes/next.md if there is
+    # no file for that tag. The notes are read from the default branch, so they can be added after tagging.
+    # A description you already wrote is never replaced.
+    if: github.event_name == 'release' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: release-notes
+      - name: Add the release notes
+        run: |
+          f="release-notes/$TAG.md"; [ -f "$f" ] || f=release-notes/next.md
+          [ -f "$f" ] || { echo "No notes file for $TAG"; exit 0; }
+          body=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
+          name=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json name --jq .name)
+          if [ -n "$(echo "$body" | tr -d '[:space:]')" ]; then echo "The release already has a description: left as it is"; exit 0; fi
+          # a first line "# Title" becomes the release title (when the release has none of its own)
+          first=$(head -n 1 "$f")
+          args=()
+          if [[ "$first" == "# "* ]]; then
+            tail -n +2 "$f" | sed '/./,$!d' > notes.md
+            if [ -z "$name" ] || [ "$name" = "$TAG" ]; then args+=(--title "$TAG: ${first#\# }"); fi
+          else cp "$f" notes.md; fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md "${args[@]}"
+          echo "Added notes from $f"
+
   build:
     # Intel runner: GitHub's Apple-silicon runners are often out of capacity. The build is universal either way
     # (both halves are compiled here); the arm64 half is checked with lipo.
@@ -50,6 +84,11 @@ jobs:
           for i in $(seq 1 60); do curl -sf http://localhost:8088/api/info && break; sleep 1; done
           curl -sf http://localhost:8088/api/info
           curl -sf http://localhost:8088/designer/ | grep -qi '<html'
+          # the designer opens in the app's own window (not a browser)
+          for i in $(seq 1 30); do grep -q "window designer: loaded http://localhost:8088/designer/" "$HOME/Library/Logs/Church Control/runtime.log" && break; sleep 1; done
+          screencapture -x app-window.png || true
+          grep "\[app\]" "$HOME/Library/Logs/Church Control/runtime.log"
+          grep -q "window designer: loaded http://localhost:8088/designer/" "$HOME/Library/Logs/Church Control/runtime.log"
           echo; tail -n 30 "$HOME/Library/Logs/Church Control/runtime.log"
           ps -axo pid,ppid,command | grep -i "church control" | grep -v grep || true
           pkill -TERM -f "Contents/MacOS/Church Control"
@@ -63,6 +102,7 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.zip
+            app-window.png
       - name: Attach to the release
         if: env.TAG != ''
         env:

@@ -7,7 +7,7 @@
 
 const char *KIND_NAMES[K_COUNT] = {
   "input", "output", "gain", "mixer", "router", "peq", "comp", "gate", "limiter",
-  "delay", "meter", "siggen", "automix", "channel"
+  "delay", "meter", "siggen", "automix", "channel", "vad"
 };
 const float SILENCE[CC_MAXFRAMES] = {0};
 
@@ -20,6 +20,7 @@ enum {
   C_DELAY = 50,
   C_SGTYPE = 60, C_SGFREQ, C_SGLEVEL,
   C_TRIM = 80, C_FILT,
+  C_VTHRESH = 90, C_VHOLD, C_VMIN, C_VLOOK,
 };
 
 float db2lin(float db) { return db <= -99.9f ? 0.0f : powf(10.0f, db / 20.0f); }
@@ -43,6 +44,19 @@ typedef struct {
   Peq eq; Delay del;
 } Chan;
 static void filt_update(Chan *x, int f, float rate);
+// Voice activity detector: a speech-band side chain (400 Hz - 4 kHz) measured in 10 ms frames.
+// Speech is loud against the noise floor, sits in the speech band, and goes up and down with
+// syllables (4-8 per second); steady noise, tones and held music chords don't. The main path is
+// delayed by the look-ahead so the first syllable isn't cut off when the voice output opens.
+#define VAD_HIST 32
+typedef struct {
+  Coef hp, lp; BqState hs, ls;
+  double acc, accFull; int cnt, frameN, frames;
+  float nf, hist[VAD_HIST]; int hi;
+  float conf; int voice, holdLeft;
+  float thresh, holdMs, minLevel, lookMs;
+  float *buf; int len, w, d; Smooth g;
+} Vad;
 
 static void smooth_set(Smooth *s, float target) { s->target = target; }
 static void smooth_jump(Smooth *s, float v) { s->cur = s->target = v; }
@@ -181,6 +195,15 @@ Block *block_new(Kind k, const char *id, int channels, int extra, int first, flo
       x->del.buf = calloc((size_t)x->del.len * channels, sizeof(float));
       b->x = x;
     } break;
+    case K_VAD: {
+      channels = b->channels = 1; nin = 1; nout = extra > 0 ? 1 : 0;
+      Vad *v = calloc(1, sizeof(Vad));
+      coef_compute(&v->hp, 3, 400, 0, 0.707f, rate); coef_compute(&v->lp, 4, 4000, 0, 0.707f, rate);
+      v->frameN = (int)(rate * 0.01f); v->nf = -100; v->thresh = 50; v->holdMs = 400; v->minLevel = -60; v->lookMs = 50;
+      v->len = (int)(rate * 0.5f) + CC_MAXFRAMES + 1; v->buf = calloc((size_t)v->len, sizeof(float));
+      v->d = (int)lroundf(v->lookMs * rate / 1000.0f);
+      b->x = v;
+    } break;
     case K_AUTOMIX: nout = channels + 1; {
       Automix *a = calloc(1, sizeof(Automix));
       for (int c = 0; c < channels; c++) a->share[c] = 1.0f / channels;
@@ -199,6 +222,7 @@ void block_free(Block *b) {
   if (b->kind == K_MIXER && b->x) { Mixer *m = b->x; free(m->xp); free(m->xdb); free(m->on); free(m->scratch); }
   if (b->kind == K_DELAY && b->x) free(((Delay *)b->x)->buf);
   if (b->kind == K_CHANNEL && b->x) free(((Chan *)b->x)->del.buf);
+  if (b->kind == K_VAD && b->x) free(((Vad *)b->x)->buf);
   free(b->x); free(b->out); free(b);
 }
 
@@ -265,6 +289,12 @@ int block_parse(Block *b, const char *s, int *code, int *i, int *j) {
       if (!strcmp(s, "frequency")) { *code = C_SGFREQ; return 0; }
       if (!strcmp(s, "level")) { *code = C_SGLEVEL; return 0; }
       if (!strcmp(s, "mute")) { *code = C_MUTE; *i = 0; return 0; }
+      return -1;
+    case K_VAD:
+      if (!strcmp(s, "threshold")) { *code = C_VTHRESH; return 0; }
+      if (!strcmp(s, "hold")) { *code = C_VHOLD; return 0; }
+      if (!strcmp(s, "min_level")) { *code = C_VMIN; return 0; }
+      if (!strcmp(s, "lookahead")) { *code = C_VLOOK; return 0; }
       return -1;
     case K_AUTOMIX:
       if (sscanf(s, "channel.%d.%31s", &a, w) == 2 && a >= 1 && a <= ch) {
@@ -349,6 +379,13 @@ void block_apply(Block *b, int code, int i, int j, float v, float rate) {
         case C_MAKEUP: d->makeup = v; break; case C_RANGE: d->range = v; break; case C_HOLD: d->hold = v; break;
         case C_BYPASS: b->bypass = v != 0; break;
       }
+      return;
+    }
+    case K_VAD: {
+      Vad *x = b->x;
+      if (code == C_VTHRESH) x->thresh = v; else if (code == C_VHOLD) x->holdMs = v < 0 ? 0 : v;
+      else if (code == C_VMIN) x->minLevel = v;
+      else if (code == C_VLOOK) { if (v < 0) v = 0; if (v > 500) v = 500; x->lookMs = v; x->d = (int)lroundf(v * rate / 1000.0f); }
       return;
     }
     case K_DELAY: {
@@ -537,6 +574,52 @@ void block_process(Block *b, int n, float rate) {
       }
       if (maxgr > b->grMeter[0]) b->grMeter[0] = maxgr;
     } break;
+    case K_VAD: {
+      Vad *x = b->x; const float *in = b->in[0];
+      int holdF = (int)(x->holdMs / 10.0f);
+      float vmax = 0;
+      for (int t = 0; t < n; t++) {
+        float s0 = in[t];
+        double y = x->hp.b0 * s0 + x->hs.z1; x->hs.z1 = x->hp.b1 * s0 - x->hp.a1 * y + x->hs.z2; x->hs.z2 = x->hp.b2 * s0 - x->hp.a2 * y;
+        double z = x->lp.b0 * y + x->ls.z1; x->ls.z1 = x->lp.b1 * y - x->lp.a1 * z + x->ls.z2; x->ls.z2 = x->lp.b2 * y - x->lp.a2 * z;
+        x->acc += z * z; x->accFull += (double)s0 * s0;
+        if (++x->cnt >= x->frameN) {
+          float e = 10.0f * log10f((float)(x->acc / x->cnt) + 1e-12f), ef = 10.0f * log10f((float)(x->accFull / x->cnt) + 1e-12f);
+          x->acc = x->accFull = 0; x->cnt = 0;
+          if (x->frames++ == 0) x->nf = e;
+          // noise floor: drops quickly to quiet frames, creeps up 3 dB/s, so anything steady becomes "noise"
+          if (e < x->nf) x->nf += (e - x->nf) * 0.3f; else x->nf += 0.03f;
+          if (x->nf < -100) x->nf = -100;
+          x->hist[x->hi] = e; x->hi = (x->hi + 1) % VAD_HIST;
+          int k = x->frames < VAD_HIST ? x->frames : VAD_HIST; float mean = 0, var = 0;
+          for (int q = 0; q < k; q++) mean += x->hist[q];
+          mean /= k;
+          for (int q = 0; q < k; q++) var += (x->hist[q] - mean) * (x->hist[q] - mean);
+          float sd = sqrtf(var / k), snr = e - x->nf, ratio = e - ef;
+          float s1 = (snr - 3.0f) / 8.0f, s2 = (sd - 1.0f) / 3.0f, s3 = (ratio + 9.0f) / 6.0f;
+          s1 = s1 < 0 ? 0 : s1 > 1 ? 1 : s1; s2 = s2 < 0 ? 0 : s2 > 1 ? 1 : s2; s3 = s3 < 0 ? 0 : s3 > 1 ? 1 : s3;
+          float raw = e < x->minLevel ? 0.0f : s1 * s2 * s3;
+          x->conf += (raw - x->conf) * (raw > x->conf ? 0.5f : 0.15f);
+          if (x->conf * 100.0f >= x->thresh && e >= x->minLevel) { x->voice = 1; x->holdLeft = holdF; }
+          else if (x->holdLeft > 0) x->holdLeft--;
+          else x->voice = 0;
+          smooth_set(&x->g, x->voice ? 1.0f : 0.0f);
+        }
+        if (x->voice) vmax = 1;
+        if (b->nout) {
+          x->buf[x->w] = s0;
+          int r = x->w - x->d; if (r < 0) r += x->len;
+          x->w = (x->w + 1) % x->len;
+          // 5 ms fade in and out
+          float step = 1.0f / (rate * 0.005f);
+          if (x->g.cur < x->g.target) { x->g.cur += step; if (x->g.cur > 1) x->g.cur = 1; }
+          else if (x->g.cur > x->g.target) { x->g.cur -= step; if (x->g.cur < 0) x->g.cur = 0; }
+          out[t] = x->buf[r] * x->g.cur;
+        }
+      }
+      if (vmax > b->grMeter[0]) b->grMeter[0] = vmax;
+      b->grMeter[1] = x->conf * 100.0f;
+    } break;
     case K_GATE: {
       Dyn *d = b->x;
       for (int c = 0; c < ch; c++) memcpy(out + c * CC_MAXFRAMES, b->in[c], n * sizeof(float));
@@ -672,6 +755,12 @@ void block_meters(Block *b, void (*cb)(void *, const char *, const char *, float
       b->mCount = 0; break;
     case K_COMP: case K_LIMITER: cb(ctx, b->id, "gr", b->grMeter[0]); b->grMeter[0] = 0; break;
     case K_GATE: cb(ctx, b->id, "open", b->grMeter[0]); break;
+    case K_VAD: {
+      Vad *x = b->x;
+      cb(ctx, b->id, "voice", b->grMeter[0]); cb(ctx, b->id, "confidence", b->grMeter[1]);
+      cb(ctx, b->id, "noise_floor", x->nf < -100 ? -100 : x->nf);
+      b->grMeter[0] = (float)x->voice; break;
+    }
     case K_AUTOMIX:
       for (int c = 0; c < b->channels; c++) { snprintf(name, sizeof name, "channel.%d.gr", c + 1); cb(ctx, b->id, name, b->grMeter[c]); }
       break;

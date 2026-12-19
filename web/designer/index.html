@@ -101,6 +101,15 @@
   .flag-text { font-size: 10.5px; font-weight: 600; fill: #101828; pointer-events: none; }
   .flag.bad .flag-body { stroke: #d92d20; stroke-dasharray: 3 2; fill: #fef3f2; }
   .flag.sel .flag-body, .flag:hover .flag-body { stroke: #2f6fe4; stroke-width: 2.2; }
+  .tracing .wire:not(.traced):not(.temp) { opacity: .15; }
+  .tracing .sn:not(.traced) { opacity: .35; }
+  .tracing .flag:not(.traced) { opacity: .3; }
+  .wire.traced { stroke: #e8590c; stroke-width: 3.2; opacity: 1; }
+  .flag.traced .flag-body { stroke: #e8590c; stroke-width: 2.4; }
+  .pin.traced { stroke: #e8590c; stroke-width: 2.5; }
+  .sn.traced .sn-body { stroke: #e8590c; }
+  .trace-btn.on { background: #e8590c; color: #fff; border-color: #e8590c; }
+  .page-tab-trace { width: 7px; height: 7px; border-radius: 50%; background: #e8590c; display: inline-block; }
   .flag-edit { position: absolute; z-index: 20; width: 220px; background: #fff; border: 1px solid #2f6fe4; border-radius: 8px; padding: 6px; box-shadow: 0 6px 20px rgba(16,24,40,.18); }
   .flag-edit-in { width: 100%; box-sizing: border-box; font-size: 14px; }
   .flag-edit-help { font-size: 11px; color: #667085; margin-top: 4px; }
@@ -168,6 +177,13 @@
   .mt-peak { position: absolute; left: 0; right: 0; height: 2px; background: #e6e8ec; }
   .gr { position: relative; width: 12px; background: #0d1117; border: 1px solid #2b3038; border-radius: 3px; overflow: hidden; }
   .gr-fill { position: absolute; left: 0; right: 0; top: 0; background: #f0883e; transition: height .06s linear; }
+  .vad-top { display: flex; gap: 16px; align-items: center; margin: 4px 0 12px; }
+  .vad-lamp { width: 120px; height: 64px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font: 700 16px/1 system-ui; letter-spacing: .08em; background: #1d2127; color: #6e7681; border: 1px solid #30363d; transition: background .08s, color .08s, box-shadow .08s; }
+  .vad-lamp.on { background: #238636; color: #fff; border-color: #3fb950; box-shadow: 0 0 16px #3fb95088; }
+  .vad-side { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 200px; }
+  .vad-conf { position: relative; height: 16px; border-radius: 8px; background: #1d2127; border: 1px solid #30363d; overflow: hidden; }
+  .vad-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: linear-gradient(90deg, #2ea043, #3fb950); transition: width .08s linear; }
+  .vad-mark { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #f0883e; left: 50%; }
   .led-wrap { display: inline-flex; align-items: center; gap: 5px; color: #8b949e; font-size: 11px; }
   .led { width: 10px; height: 10px; border-radius: 50%; background: #2b3038; display: inline-block; }
   .fd { display: flex; flex-direction: column; align-items: center; gap: 6px; }
@@ -273,6 +289,13 @@
   .warn-line { color: #e3b341; font-size: 11.5px; }
   /* Logic */
   .logic-row { display: flex; align-items: center; gap: 6px; justify-content: center; }
+  .seq-steps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 10px; }
+  .seq-step { border: 1px solid #30363d; border-radius: 8px; padding: 6px; background: #0d1117; }
+  .seq-step.off { opacity: .45; }
+  .seq-head { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+  .seq-head .lamp { width: 12px; height: 12px; }
+  .seq-head b { flex: 1; }
+  .when-days { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
   .lc-table { width: 100%; }
   .lc-row.sel td { background: color-mix(in srgb, var(--accent, #2f81f7) 14%, transparent); }
   .lc-row td { vertical-align: middle; cursor: default; }
@@ -335,6 +358,10 @@
   .gc-rx { color: #e6e8ec; }
   .dropping { outline: 3px dashed #2f6fe4; outline-offset: -6px; background: #f0f6ff; }
   .emu-badge { background: #f5a623; color: #1b1f27; font-weight: 800; font-size: 11px; letter-spacing: .8px; padding: 4px 9px; border-radius: 999px; margin-left: 10px; cursor: pointer; animation: emuPulse 2.4s ease-in-out infinite; }
+  .sysmute-badge { white-space: nowrap; background: #d64545; color: #fff; font-weight: 800; font-size: 11px; letter-spacing: .8px; padding: 4px 10px; border-radius: 999px; margin-left: 10px; border: 0; cursor: pointer; animation: emuPulse 1.2s ease-in-out infinite; }
+  .where-badge { display: flex; gap: 6px; align-items: center; font-size: 12px; margin-right: 6px; white-space: nowrap; }
+  .where-core { background: #1e3a5f; color: #cfe3ff; padding: 3px 9px; border-radius: 999px; font-weight: 600; }
+  .where-others { background: #3b2f12; color: #f5d38a; padding: 3px 9px; border-radius: 999px; }
   @keyframes emuPulse { 50% { box-shadow: 0 0 0 4px rgba(245,166,35,.25); } }
   body.emulating header { box-shadow: inset 0 -3px 0 #f5a623; }
   .emu-hero { display: flex; gap: 16px; align-items: flex-start; background: #fff8eb; border: 1px solid #f5d28c; border-radius: 10px; padding: 14px 16px; margin-bottom: 8px; }

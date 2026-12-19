@@ -468,6 +468,26 @@ const EDITORS = {
       B.spec('step') ? h('div', { class: 'kn-label' }, 'Step ', (() => { const v = h('strong', {}, '0'); B.watch('step', x => { v.textContent = `${x ?? 0} / ${B.spec('step').max}`; }); return v; })()) : null) : null;
     return h('div', { class: 'ed-grid one' }, section('Gain', C.out, row(fader(B, 'gain', { height: 240, muteName: 'mute' }), h('div', { class: 'kcol' }, sw(B, 'invert', 'Ø', { color: C.input, cls: 'big' }), h('div', { class: 'kn-label' }, 'Polarity')), rampCol)));
   },
+  vad(B, comp) {
+    // A big speech lamp, a confidence bar with the threshold marked on it, and the settings.
+    const lampEl = h('div', { class: 'vad-lamp' }, 'QUIET');
+    B.watch('voice', v => { lampEl.classList.toggle('on', !!v); lampEl.textContent = v ? 'SPEECH' : 'QUIET'; });
+    const fill = h('div', { class: 'vad-fill' }), mark = h('div', { class: 'vad-mark' });
+    B.watch('confidence', v => { fill.style.width = `${clamp(Number(v) || 0, 0, 100)}%`; });
+    B.watch('threshold', v => { mark.style.left = `${clamp(Number(v) || 0, 0, 100)}%`; });
+    const conf = h('div', { class: 'vad-conf', title: 'How sure the detector is that this is speech. Voice turns on when the bar passes the threshold mark.' }, fill, mark);
+    const confText = h('strong', {}, '0%'), floor = h('strong', {}, '—');
+    B.watch('confidence', v => { confText.textContent = `${Math.round(Number(v) || 0)}%`; });
+    B.watch('noise_floor', v => { floor.textContent = Number(v) <= -99 ? '—' : `${Number(v).toFixed(0)} dB`; });
+    const knobs = [knob(B, 'threshold', 'Threshold', C.gate), knob(B, 'hold', 'Hold', C.gate), knob(B, 'min_level', 'Min level', C.gate)];
+    if (B.spec('lookahead')) knobs.push(knob(B, 'lookahead', 'Look-ahead', C.gate));
+    return h('div', { class: 'ed-grid one' }, section('Voice detector', C.gate,
+      h('div', { class: 'vad-top' }, lampEl, h('div', { class: 'vad-side' }, conf,
+        h('div', { class: 'kn-label', style: { textAlign: 'left' } }, 'Confidence ', confText, ' · noise floor ', floor))),
+      row(...knobs),
+      h('div', { class: 'kn-label', style: { textAlign: 'left', marginTop: '8px', whiteSpace: 'normal' } },
+        'Voice turns on while someone is talking and stays on for the Hold time after they stop. Steady sounds (music held under the speech, noise, tones) are learned as background. Raise the Threshold if music or noise sets it off; lower it if quiet talkers are missed. Below Min level, nothing counts as speech.')));
+  },
   input(B, comp) { return ioStrips(B, comp, 'Dante inputs', 'Dante in'); },
   output(B, comp) { return ioStrips(B, comp, 'Dante outputs', 'Dante out'); },
   automix(B, comp) {

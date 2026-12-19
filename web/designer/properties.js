@@ -43,7 +43,7 @@ function scriptSection(objs, ctx, { access = true } = {}) {
 }
 
 // ---------- audio blocks ----------
-const KIND_TITLES = { input: 'Dante Inputs', output: 'Dante Outputs', channel: 'Channel Strip', gain: 'Gain', mixer: 'Matrix Mixer', router: 'Router', peq: 'Parametric Equalizer', comp: 'Compressor', gate: 'Gate', limiter: 'Peak Limiter', delay: 'Delay', meter: 'Meter', siggen: 'Signal Generator', automix: 'Gain-Sharing Automixer' };
+const KIND_TITLES = { input: 'Dante Inputs', output: 'Dante Outputs', channel: 'Channel Strip', gain: 'Gain', mixer: 'Matrix Mixer', router: 'Router', peq: 'Parametric Equalizer', comp: 'Compressor', gate: 'Gate', limiter: 'Peak Limiter', delay: 'Delay', meter: 'Meter', siggen: 'Signal Generator', automix: 'Gain-Sharing Automixer', vad: 'Voice Activity Detector' };
 // Kinds whose channel count is a Q-SYS style Channels section (Type: Mono / Stereo / Multi-Channel, Count).
 const CHANNEL_TYPE_KINDS = ['gain', 'peq', 'comp', 'gate', 'limiter', 'delay', 'meter'];
 const FIELD = {
@@ -81,7 +81,9 @@ function channelsSection(kind, objs) {
 function dspSections(kind, objs) {
   const k = DSP_KINDS[kind];
   const out = [];
-  const props = k.config.filter(f => !(f.key === 'channels' && (CHANNEL_TYPE_KINDS.includes(kind) || kind === 'channel'))).map(f => configField(kind, f));
+  const props = k.config.filter(f => !(f.key === 'channels' && (CHANNEL_TYPE_KINDS.includes(kind) || kind === 'channel')) && !(kind === 'vad' && f.key === 'voiceOutput')).map(f => configField(kind, f));
+  if (kind === 'vad') props.push(cfgProp('voiceOutput', 'Voice Output', 'Yes adds an audio output that passes the input only while there is speech, delayed by the Look-ahead so the first word isn\'t cut off. No: the block only detects (Voice, Confidence).' + PIN_NOTE,
+    { type: 'select', choices: [['0', 'No'], ['1', 'Yes']], redraw: true, rebuild: true, get: o => String(Number(o.config?.voiceOutput) ? 1 : 0), set: (o, v) => { (o.config ||= {}).voiceOutput = Number(v); } }));
   if (GAIN_RANGE_KINDS.includes(kind)) props.push(...gainProps());
   if (kind === 'gain') {
     const ramp = objs.every(o => rampOn(o.config)), discrete = ramp && objs.every(o => o.config?.rampMode === 'discrete');
@@ -128,12 +130,20 @@ function snapshotSections(objs, ctx) {
 function logicSections(objs) {
   const kind = objs[0].config?.kind || 'flipflop';
   const same = objs.every(o => (o.config?.kind || 'flipflop') === kind);
-  const props = [cfgProp('kind', 'Function', 'Flip-flop: Toggle flips the output, Set turns it on, Reset turns it off. Delay timer: the output follows the input after a delay. AND: on while every input is on. OR: on while any input is on. NAND: off only while every input is on. NOR: on only while every input is off. XOR: on while an odd number of inputs are on. NOT XOR: on while none or an even number are on. 1 of N: on while exactly one input is on. NOT: the opposite of its input. Startup trigger: fires once after the Core starts.',
+  const props = [cfgProp('kind', 'Function', 'Flip-flop: Toggle flips the output, Set turns it on, Reset turns it off. Delay timer: the output follows the input after a delay. AND: on while every input is on. OR: on while any input is on. NAND: off only while every input is on. NOR: on only while every input is off. XOR: on while an odd number of inputs are on. NOT XOR: on while none or an even number are on. 1 of N: on while exactly one input is on. NOT: the opposite of its input. Startup trigger: fires once after the Core starts. Sequencer: turns its outputs on one after another (and off in reverse), for power-on sequences. When (schedule): on during a time window on the days you tick.',
     { type: 'select', choices: Object.entries(LOGIC_LABELS), redraw: true, rebuild: true, get: o => o.config?.kind || 'flipflop' })];
   if (same && LOGIC_GATES.includes(kind)) props.push(cfgProp('inputs', 'Input Count', 'How many inputs the function has, from 2 to 64.', { type: 'number', min: 2, max: 64, placeholder: '2', redraw: true }));
   if (same && kind === 'delay') props.push(
     cfgProp('onDelay', 'On Delay (s)', 'How long the input has to stay on before the output turns on. Also a live control (on_delay).', { type: 'number', min: 0, max: 600, placeholder: '1' }),
     cfgProp('offDelay', 'Off Delay (s)', 'How long after the input turns off the output turns off. Also a live control (off_delay).', { type: 'number', min: 0, max: 600, placeholder: '0' }));
+  if (same && kind === 'sequencer') props.push(
+    cfgProp('steps', 'Step Count', 'How many steps (outputs) the sequencer has, from 1 to 32. Each step has a delay, a length, an enable switch and an output pin.', { type: 'number', min: 1, max: 32, placeholder: '4', redraw: true, rebuild: true }),
+    cfgProp('stepDelay', 'Default Step Delay (s)', 'How long each step waits after the one before, for new steps. Each step\'s delay is also a live control (delay.N) you can change on the control panel.', { type: 'number', min: 0, max: 600, placeholder: '2' }),
+    yesNo('loop', 'Loop', 'Yes: after the last step finishes, the sequence starts again (until Stop). Only makes sense when steps have a length; otherwise the outputs just stay on.'));
+  if (same && kind === 'when') props.push(
+    cfgProp('hour', 'Start Hour (0–23)', 'The hour the event starts, in 24-hour time on this Mac\'s clock. Also a live control (hour).', { type: 'number', min: 0, max: 23, placeholder: '9' }),
+    cfgProp('minute', 'Start Minute', 'The minute the event starts. Also a live control (minute).', { type: 'number', min: 0, max: 59, placeholder: '0' }),
+    cfgProp('duration', 'Duration (min)', 'How long Active stays on, from 0 to 1440 minutes. 0: just fire Start. Also a live control (duration).', { type: 'number', min: 0, max: 1440, placeholder: '60' }));
   if (same && kind === 'startup') props.push(cfgProp('delay', 'Delay After Start (s)', 'How many seconds after the Core starts the output fires. Give devices time to boot.', { type: 'number', min: 0, max: 600, placeholder: '5' }));
   return [{ title: 'Control Function Properties', props }];
 }

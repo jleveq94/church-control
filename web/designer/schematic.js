@@ -6,7 +6,7 @@
 import { DSP_KINDS, dspPins, dspConfig } from '/shared/dsp-schema.js';
 import { blockPanel } from './block-panels.js';
 import { renderProperties, dialog } from './properties.js';
-import { CAT, LOGIC_LABELS, catOf, controlsOf, prettyName, typeWord } from './catalog.js';
+import { CAT, LOGIC_LABELS, catOf, controlsOf, logicPins, prettyName, typeWord } from './catalog.js';
 import { openPicker, closePicker } from './picker.js';
 import { flagKey, parseFlagKey, flagReport, setFlag, sequenceNames, freeSourceName, allFlags, norm } from '/shared/flags.js';
 
@@ -23,6 +23,8 @@ let everyNode = new Map();    // every block on every page (nodesById holds only
 let flagRep = new Map();      // `${id}|${flagKey}` -> { flag, partners, error }
 let selPins = [];             // selected pins, for naming flags: [{ id, kind, side, key }]
 let selFlag = null;           // { id, fkey } of the selected flag
+let traceOn = localStorage.getItem('cc-trace') === '1'; // signal tracing: highlight the selection's whole path
+let traceRes = null;          // { wires: Set(ref), nodes: Set(id), pins: Set(pinId) } while tracing
 let page = null;              // current schematic page id
 let pagesEl = null;           // the page tab bar
 let lastFlagClick = null;
@@ -43,7 +45,7 @@ function library() {
       { name: 'Dante I/O', items: dsp(['input', 'output']) },
       { name: 'Mixing & routing', items: dsp(['channel', 'mixer', 'router', 'gain', 'automix']) },
       { name: 'EQ & dynamics', items: dsp(['peq', 'comp', 'gate', 'limiter']) },
-      { name: 'Delay & utilities', items: dsp(['delay', 'meter', 'siggen']) },
+      { name: 'Delay & utilities', items: dsp(['delay', 'meter', 'siggen', 'vad']) },
     ] },
     { name: 'Control', items: [
       { type: 'custom', label: 'Custom controls', desc: 'Your own buttons, faders and values: virtual devices and panel-only state.' },
@@ -188,7 +190,8 @@ function paintPages() {
       } },
       h('span', { class: 'page-tab-name' }, pg.name),
       h('span', { class: 'page-tab-count' }, String(counts.get(pg.id) || 0)),
-      flagsTo.get(pg.id) ? h('span', { class: 'page-tab-flag', title: 'Flags on this page connect to that page' }, '⚑') : null);
+      flagsTo.get(pg.id) ? h('span', { class: 'page-tab-flag', title: 'Flags on this page connect to that page' }, '⚑') : null,
+      traceRes && pg.id !== cur && [...traceRes.nodes].some(id => { const n = everyNode.get(id); return n && pageOf(n.obj) === pg.id; }) ? h('span', { class: 'page-tab-trace', title: 'The traced signal continues on this page' }) : null);
     pagesEl.append(tab);
   });
   pagesEl.append(h('button', { class: 'page-add', title: 'New schematic page', onclick: addPage }, '+'));
@@ -320,7 +323,7 @@ function allNodes() {
     // control pins: chosen ones + any used by a control wire (+ defaults for logic)
     const ui = n.obj.ui ||= {};
     let chosen = ui.pins;
-    if (!chosen && n.type === 'logic') chosen = controlNames(n);
+    if (!chosen && n.type === 'logic') chosen = logicPins(n.obj.config?.kind || 'flipflop', n.obj.config);
     const used = new Set(chosen || []);
     for (const w of d.wires) {
       if (w.from?.startsWith(n.id + '.')) used.add(w.from.slice(n.id.length + 1));
@@ -609,6 +612,97 @@ function wireEnds(w) {
   return [pinPos(a, 'ctrl', 'out', ia), pinPos(b, 'ctrl', 'in', ib)];
 }
 
+// ---------- signal tracing (like Q-SYS's): follow the selection upstream and downstream ----------
+// Through a block, audio goes from input i to output i on per-channel blocks (gain, EQ, delay …), and
+// from every input to every output on mixing blocks. Control goes through logic blocks, from their
+// inputs to their outputs. Flags are wires too (synced), so the trace crosses pages.
+const MIXING = /^dsp-(mixer|router|automix|output)$|^dsp-comp$/;
+const pinId = (id, kind, side, key) => `${id}|${kind}|${side}|${key}`;
+function traceFrom(starts) {
+  const d = api.design;
+  const aw = d.audioWires.map(ref => ({ kind: 'audio', ref, a: pinId(ref.from, 'audio', 'out', String(ref.fromPin - 1)), b: pinId(ref.to, 'audio', 'in', String(ref.toPin - 1)) }));
+  const cw = d.wires.map(ref => { const [fa, ...fr] = String(ref.from).split('.'), [ta, ...tr] = String(ref.to).split('.'); return { kind: 'ctrl', ref, a: pinId(fa, 'ctrl', 'out', fr.join('.')), b: pinId(ta, 'ctrl', 'in', tr.join('.')) }; });
+  const all = [...aw, ...cw], byA = new Map(), byB = new Map();
+  for (const w of all) { (byA.get(w.a) || byA.set(w.a, []).get(w.a)).push(w); (byB.get(w.b) || byB.set(w.b, []).get(w.b)).push(w); }
+  // pins on the other side of a block
+  const across = (pid) => {
+    const [id, kind, side, key] = pid.split('|'), n = everyNode.get(id); if (!n) return [];
+    const other = side === 'in' ? 'out' : 'in';
+    if (kind === 'audio') {
+      const mine = side === 'in' ? n.ins : n.outs, theirs = side === 'in' ? n.outs : n.ins;
+      if (!theirs.length) return [];
+      const perChannel = mine.length === theirs.length && !MIXING.test(n.type);
+      const ks = perChannel ? [key] : theirs.map((_, i) => String(i));
+      return ks.map(k => pinId(id, 'audio', other, k));
+    }
+    if (n.type !== 'logic') return [];
+    const list = controlList(id);
+    return list.filter(k => (other === 'out' ? k.mode === 'r' : k.mode !== 'r') && k.name !== key).map(k => pinId(id, 'ctrl', other, k.name));
+  };
+  const wires = new Set(), nodes = new Set(), pins = new Set();
+  // downstream from output pins, upstream from input pins
+  const walk = (pid, dir) => {
+    const seen = new Set(), stack = [pid];
+    while (stack.length) {
+      const p = stack.pop(); if (seen.has(p)) continue; seen.add(p); pins.add(p); nodes.add(p.split('|')[0]);
+      const side = p.split('|')[2];
+      if (dir === 'down') { if (side === 'out') for (const w of byA.get(p) || []) { wires.add(w.ref); stack.push(w.b); } else stack.push(...across(p)); }
+      else { if (side === 'in') for (const w of byB.get(p) || []) { wires.add(w.ref); stack.push(w.a); } else stack.push(...across(p)); }
+    }
+  };
+  for (const st of starts) {
+    if (st.wire) { const w = all.find(x => x.ref === st.wire); if (!w) continue; wires.add(w.ref); walk(w.b, 'down'); walk(w.a, 'up'); continue; }
+    if (st.pin) { const [, , side] = st.pin.split('|'); walk(st.pin, side === 'out' ? 'down' : 'up'); if (side === 'in') for (const o of across(st.pin)) walk(o, 'down'); else for (const i of across(st.pin)) walk(i, 'up'); continue; }
+    if (st.node) { const n = everyNode.get(st.node); if (!n) continue; nodes.add(n.id); n.ins.forEach((_, i) => walk(pinId(n.id, 'audio', 'in', String(i)), 'up')); n.outs.forEach((_, i) => walk(pinId(n.id, 'audio', 'out', String(i)), 'down')); for (const k of n.ctrl) { walk(pinId(n.id, 'ctrl', 'in', k), 'up'); walk(pinId(n.id, 'ctrl', 'out', k), 'down'); } }
+  }
+  return { wires, nodes, pins };
+}
+let traceLock = null;          // starts kept while "Lock trace" is on
+function traceStarts() {
+  if (traceLock) return traceLock;
+  if (selWire) return [{ wire: selWire.ref }];
+  if (selPins.length) return selPins.map(p => ({ pin: pinId(p.id, p.kind, p.side, p.key) }));
+  if (selFlag) { const f = parseFlagKey(selFlag.fkey); return [{ pin: pinId(selFlag.id, f.kind, f.side, f.key) }]; }
+  if (sel.size === 1) return [{ node: [...sel][0] }];
+  return [];
+}
+function setTrace(on) {
+  traceOn = on; localStorage.setItem('cc-trace', on ? '1' : '0');
+  if (!on) traceLock = null;
+  traceBtn?.classList.toggle('on', on);
+  paintLockBtn();
+  draw();
+  if (on && !traceStarts().length) api.toast('Signal tracing is on: select a wire, pin, flag or block to see its whole path. T turns it off.');
+}
+let traceBtn = null, lockBtn = null;
+function paintLockBtn() {
+  if (!lockBtn) return;
+  lockBtn.style.display = traceOn ? '' : 'none';
+  lockBtn.classList.toggle('on', !!traceLock);
+  lockBtn.textContent = traceLock ? '🔒 Locked' : '🔓 Lock';
+}
+function toggleTraceLock() {
+  if (traceLock) traceLock = null;
+  else { const st = traceStarts(); if (!st.length) { api.toast('Select a wire, pin, flag or block to trace first.'); return; } traceLock = st; }
+  paintLockBtn(); paintTrace();
+}
+// Mark the traced wires, blocks, pins and flags (and the page tabs the path reaches).
+function paintTrace({ tabs = true } = {}) {
+  if (!vpEl) return;
+  const had = !!traceRes;
+  traceRes = traceOn ? traceFrom(traceStarts()) : null;
+  if (traceRes && !traceRes.wires.size && traceRes.nodes.size < 2) traceRes = null;
+  vpEl.classList.toggle('tracing', !!traceRes);
+  vpEl.querySelectorAll('.traced').forEach(x => x.classList.remove('traced'));
+  if (traceRes) {
+    for (const { w, vis } of wireEls) if (traceRes.wires.has(w.ref)) vis.classList.add('traced');
+    vpEl.querySelectorAll('[data-node]').forEach(g => { if (traceRes.nodes.has(g.dataset.node)) g.classList.add('traced'); });
+    vpEl.querySelectorAll('[data-flag]').forEach(f => { const [id, fk] = f.dataset.flag.split('|'); const k = parseFlagKey(fk); if (traceRes.pins.has(pinId(id, k.kind, k.side, k.key))) f.classList.add('traced'); });
+    vpEl.querySelectorAll('[data-pin]').forEach(p => { if (traceRes.pins.has(p.dataset.pin)) p.classList.add('traced'); });
+  }
+  if (tabs && (had || traceRes)) paintPages();
+}
+
 let zoomLabel = null;
 function draw() {
   if (!vpEl) return;
@@ -638,6 +732,7 @@ function draw() {
   }
   vpEl.append(wiresG);
   for (const n of nodes) { const g = drawNode(n); n.g = g; vpEl.append(g); }
+  paintTrace({ tabs: false });
   vpEl.append(el('path', { class: 'wire temp', id: 'cc-temp-wire', d: '' }));
   vpEl.append(el('rect', { class: 'marquee', id: 'cc-marquee', x: 0, y: 0, width: 0, height: 0, visibility: 'hidden' }));
   vpEl.append(el('text', { class: 'wire-hint', id: 'cc-wire-hint', visibility: 'hidden' }));
@@ -976,6 +1071,8 @@ function onKey(e) {
   else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); copySel(); paste(); }
   else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); sel = new Set(nodesById.keys()); draw(); drawProps(); }
   else if (e.key === 'f' || e.key === 'F') fit();
+  else if (e.key === 'T' && e.shiftKey && !mod) { if (!traceOn) setTrace(true); toggleTraceLock(); }
+  else if (e.key === 't' && !mod) setTrace(!traceOn);
   else if ((e.key === '/' || e.key === 'Tab') && (t === document.body || svgEl?.contains(t))) {
     e.preventDefault();
     const r = svgEl.getBoundingClientRect();
@@ -1094,6 +1191,7 @@ function panelPicker(id, cx, cy) {
 // ---------- properties panel ----------
 function drawProps() {
   if (!propsEl) return;
+  paintTrace();
   const { h, field, text, select } = api;
   propsEl.innerHTML = '';
   propsEl.classList.remove('pg-host');
@@ -1122,7 +1220,7 @@ function drawProps() {
         ['Wire', 'drag pin → pin (it snaps to the nearest pin)'], ['Wire to the next free input', 'drop the wire anywhere on a block'], ['Wire every channel', 'hold Shift as you let go'],
         ['Insert into a wire', 'drop a library block on an audio wire'], ['Wire controls', '+ control pins on a block, then drag ■ → ■'], ['More actions', 'right-click a block, wire or the canvas'],
         ['Pan', 'scroll, or hold Space and drag'], ['Zoom', '⌘/Ctrl + scroll, or pinch'], ['Select several', 'drag a box, or Shift-click'],
-        ['Control panel', 'double-click a block'], ['Copy / paste / duplicate', '⌘C · ⌘V · ⌘D'], ['Undo / redo', '⌘Z · ⇧⌘Z'], ['Delete', 'Delete key'], ['Fit to screen', 'F'], ['Nudge', 'arrow keys'],
+        ['Control panel', 'double-click a block'], ['Copy / paste / duplicate', '⌘C · ⌘V · ⌘D'], ['Undo / redo', '⌘Z · ⇧⌘Z'], ['Delete', 'Delete key'], ['Fit to screen', 'F'], ['Nudge', 'arrow keys'], ['Trace a signal', 'T, then select a wire, pin or block'],
       ].map(([a, b]) => h('tr', {}, h('td', {}, a), h('td', { class: 'muted' }, b)))),
       h('h3', {}, 'Pins'),
       h('div', { class: 'muted', style: { fontSize: '13px' } }, '● Round pins carry audio. Each audio input takes one wire; an output can feed many.'),
@@ -1383,6 +1481,8 @@ export function renderSchematic(main, theApi) {
     h('button', { class: 'ghost small', title: 'Zoom out', onclick: () => { const b = r.getBoundingClientRect(); zoomAt(1 / 1.2, b.width / 2, b.height / 2); } }, '−'), zoomLabel,
     h('button', { class: 'ghost small', title: 'Zoom in', onclick: () => { const b = r.getBoundingClientRect(); zoomAt(1.2, b.width / 2, b.height / 2); } }, '+'),
     h('button', { class: 'ghost small', title: 'Fit (F)', onclick: fit }, 'Fit'),
+    traceBtn = h('button', { class: `ghost small trace-btn${traceOn ? ' on' : ''}`, title: 'Signal tracing (T): highlight everything upstream and downstream of the selected wire, pin, flag or block', onclick: () => setTrace(!traceOn) }, 'Trace'),
+    lockBtn = h('button', { class: 'ghost small trace-btn', title: 'Lock trace (⇧T): keep this path lit while you select and edit other things', onclick: toggleTraceLock }, '🔓 Lock'),
     h('button', { class: 'ghost small', title: 'Undo (⌘Z)', onclick: () => onKey({ type: 'keydown', key: 'z', metaKey: true, preventDefault() {}, target: document.body }) }, 'Undo'),
     h('button', { class: 'ghost small', title: 'Redo (⇧⌘Z)', onclick: () => onKey({ type: 'keydown', key: 'z', metaKey: true, shiftKey: true, preventDefault() {}, target: document.body }) }, 'Redo'));
   pagesEl = h('div', { class: 'schem-pages' });
@@ -1393,7 +1493,7 @@ export function renderSchematic(main, theApi) {
   propsEl = h('div', { class: 'col right', style: { width: '340px' } });
   main.append(lib, center, propsEl);
   const firstTime = !localStorage.getItem('cc-schematic-view');
-  draw(); drawProps(); drawFloats();
+  draw(); drawProps(); drawFloats(); paintLockBtn();
   if (firstTime) requestAnimationFrame(fit);
 }
 

@@ -39,6 +39,8 @@ export function attachCoreStatus(runtime) {
   def('dsp_load', { type: 'float', min: 0, max: 100, units: '%', decimals: 0, label: 'DSP load' });
   def('audio_dropouts', { type: 'int', min: 0, max: 1e9, label: 'Audio dropouts' });
   def('reboot_runtime', { type: 'trigger', mode: 'rw', label: 'Restart runtime' });
+  // System mute (like Q-SYS's): silences every Dante output at once, in the audio engine. Kept over restarts.
+  def('system_mute', { type: 'bool', mode: 'rw', label: 'System mute', onText: 'Muted', offText: 'Live' });
 
   let lastCpu = os.cpus();
   const set = (n, v) => engine.update(`${CORE_ID}.${n}`, v, { internal: true });
@@ -83,10 +85,12 @@ export function attachCoreStatus(runtime) {
   set('design', runtime.design.name || '');
   set('version', Number(runtime.design.version) || 0);
   comp.driver = {
-    onSet(name) {
+    onSet(name, value) {
       if (name === 'reboot_runtime') setTimeout(() => process.exit(0), 300); // launchd / KeepAlive restarts it
+      if (name === 'system_mute') runtime.audio?.setSystemMute?.(!!value);
       return true;
     },
+    start() { runtime.audio?.setSystemMute?.(!!engine.getMeta(`${CORE_ID}.system_mute`)?.value); },
     status: () => ({ online: true, text: engine.getMeta(`${CORE_ID}.status`)?.value || 'OK' }),
     stop() { clearInterval(timer); },
   };
