@@ -191,6 +191,7 @@ export class Runtime {
       this.persistIfDirty(true);
       this.design = newDesign;
       this.design.version = (Number(this.design.version) || 0) + 1;
+      this.design.deployedAt = new Date().toISOString();
       this._writeJson(this.designFile, this.design);
     }
     for (const d of this.drivers) { try { d.stop(); } catch (e) { this.log('stop error', e.message); } }

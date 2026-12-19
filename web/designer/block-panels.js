@@ -19,7 +19,7 @@ export function blockPanel(node, ctx) {
   if (!ed) return null;
   if (!offline) return ed;
   return h('div', { class: 'panel-offline' },
-    h('div', { class: 'offline-note' }, '● Not running yet. These are the controls this block will have: Save & Deploy to use them.'),
+    h('div', { class: 'offline-note' }, '● Not running yet. These are the controls this block will have: Save to Core & Run to use them.'),
     h('div', { class: 'offline-body' }, ed));
 }
 

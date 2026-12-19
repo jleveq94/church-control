@@ -112,7 +112,7 @@ function groupFor(data) {
     const k = ctrls.find(x => x.name === data.name);
     return k ? elementsForControl(comp.id, comp.label || comp.id, k) : null;
   }
-  if (!ctrls.length) { api.toast(`${comp.id} has no controls yet. Save & Deploy, then try again.`, true); return null; }
+  if (!ctrls.length) { api.toast(`${comp.id} has no controls yet. Save to Core & Run, then try again.`, true); return null; }
   const g = elementsForComponent(comp, ctrls, maxW, maxH);
   if (g.note) api.toast(g.note);
   return g;
@@ -266,7 +266,7 @@ function designBrowser() {
       list.append(head);
       if (!open) continue;
       const body = h('div', { class: 'cb-body' });
-      if (!ctrls.length) body.append(h('div', { class: 'muted', style: { fontSize: '12px', padding: '4px 6px' } }, 'Save & Deploy to list its controls.'));
+      if (!ctrls.length) body.append(h('div', { class: 'muted', style: { fontSize: '12px', padding: '4px 6px' } }, 'Save to Core & Run to list its controls.'));
       for (const k of shownCtrls.slice(0, 300)) {
         body.append(h('div', { class: 'cb-ctrl', draggable: true, title: `${c.id}.${k.name} · ${typeWord(k)}. Drag onto the page, or onto an element to rebind it.`,
           ondragstart: e => dragData(e, { kind: 'control', comp: c.id, name: k.name }),

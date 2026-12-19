@@ -52,6 +52,20 @@ export const DSP_KINDS = {
   },
 };
 
+// Kinds with gain faders: their Min Gain / Max Gain properties set the fader range (like Q-SYS).
+export const GAIN_RANGE_KINDS = ['input', 'output', 'gain', 'mixer', 'automix', 'channel'];
+export function gainRange(cfg = {}) {
+  const num = (v, d) => (v === '' || v == null || !Number.isFinite(Number(v)) ? d : Math.min(20, Math.max(-100, Number(v))));
+  let lo = num(cfg.minGain, -60), hi = num(cfg.maxGain, 12);
+  if (lo >= hi) [lo, hi] = hi > -100 ? [hi - 1, hi] : [-100, -99];
+  return { lo, hi };
+}
+// Channel names: the Input / Output Labels properties name pins and console strips.
+export function pinLabel(cfg, side, i, fallback) {
+  const l = (side === 'in' ? cfg?.inLabels : cfg?.outLabels)?.[i - 1];
+  return l && String(l).trim() ? String(l).trim() : fallback;
+}
+
 export function dspConfig(kind, cfg = {}) {
   const out = {};
   for (const f of DSP_KINDS[kind]?.config || []) out[f.key] = n(cfg[f.key], f.def, f.min, f.max);
@@ -59,6 +73,10 @@ export function dspConfig(kind, cfg = {}) {
 }
 
 export function dspPins(kind, cfg = {}) {
+  const p = basePins(kind, cfg);
+  return { ins: p.ins.map((n, i) => pinLabel(cfg, 'in', i + 1, n)), outs: p.outs.map((n, i) => pinLabel(cfg, 'out', i + 1, n)) };
+}
+function basePins(kind, cfg = {}) {
   const c = dspConfig(kind, cfg), ch = c.channels || 1;
   const list = (k, p) => Array.from({ length: k }, (_, i) => `${p} ${i + 1}`);
   switch (kind) {
@@ -83,15 +101,17 @@ export function dspGraphBlock(id, kind, cfg = {}) {
 export function dspControls(kind, cfg = {}) {
   const c = dspConfig(kind, cfg), ch = c.channels || 1, out = [];
   const add = (name, spec, extra = {}) => out.push([name, { ...spec, ...extra }]);
+  const { lo, hi } = gainRange(cfg);
+  const FADER = GAIN_RANGE_KINDS.includes(kind) ? { ...GAIN, min: lo, max: hi, def: Math.min(hi, Math.max(lo, 0)) } : GAIN;
   const each = (k, fn) => { for (let i = 1; i <= k; i++) fn(i); };
   switch (kind) {
     case 'input': case 'output':
-      each(ch, i => { add(`gain.${i}`, GAIN); add(`mute.${i}`, BOOL); add(`invert.${i}`, BOOL); add(`meter.${i}`, METER); });
+      each(ch, i => { add(`gain.${i}`, FADER); add(`mute.${i}`, BOOL); add(`invert.${i}`, BOOL); add(`meter.${i}`, METER); });
       break;
-    case 'gain': add('gain', GAIN); add('mute', BOOL); add('invert', BOOL); break;
+    case 'gain': add('gain', FADER); add('mute', BOOL); add('invert', BOOL); break;
     case 'mixer':
-      each(ch, i => { add(`input.${i}.gain`, GAIN); add(`input.${i}.mute`, BOOL); });
-      each(c.outputs, o => { add(`output.${o}.gain`, GAIN); add(`output.${o}.mute`, BOOL); add(`output.${o}.level`, METER); });
+      each(ch, i => { add(`input.${i}.gain`, FADER); add(`input.${i}.mute`, BOOL); });
+      each(c.outputs, o => { add(`output.${o}.gain`, FADER); add(`output.${o}.mute`, BOOL); add(`output.${o}.level`, METER); });
       each(ch, i => each(c.outputs, o => { add(`crosspoint.${i}.${o}.on`, BOOL); add(`crosspoint.${i}.${o}.gain`, GAIN); }));
       break;
     case 'router': each(c.outputs, o => add(`select.${o}`, { type: 'int', min: 0, max: ch, def: 0, label: `Output ${o} source` })); break;
@@ -141,7 +161,7 @@ export function dspControls(kind, cfg = {}) {
       add('comp.makeup', { type: 'float', min: 0, max: 24, units: 'dB', def: 0, decimals: 1 });
       add('comp.gr', { type: 'float', min: 0, max: 30, units: 'dB', mode: 'r', def: 0, decimals: 1, label: 'Gain reduction' });
       sw('delay.bypass', true); add('delay.ms', { type: 'float', min: 0, max: 500, units: 'ms', def: 0, decimals: 2 });
-      add('gain', GAIN); sw('mute', false);
+      add('gain', FADER); sw('mute', false);
       add('meter.in', METER, { label: 'Input meter' }); add('meter.out', METER, { label: 'Output meter' });
       break;
     }
@@ -182,8 +202,8 @@ export function dspControls(kind, cfg = {}) {
       add('mute', { type: 'bool', def: true });
       break;
     case 'automix':
-      each(ch, i => { add(`channel.${i}.gain`, GAIN); add(`channel.${i}.mute`, BOOL); add(`channel.${i}.gr`, { type: 'float', min: 0, max: 60, units: 'dB', mode: 'r', def: 0, decimals: 1, label: `Mic ${i} reduction` }); });
-      add('gain', GAIN); add('mute', BOOL);
+      each(ch, i => { add(`channel.${i}.gain`, FADER); add(`channel.${i}.mute`, BOOL); add(`channel.${i}.gr`, { type: 'float', min: 0, max: 60, units: 'dB', mode: 'r', def: 0, decimals: 1, label: `Mic ${i} reduction` }); });
+      add('gain', FADER); add('mute', BOOL);
       break;
   }
   return out;

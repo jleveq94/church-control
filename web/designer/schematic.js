@@ -5,6 +5,7 @@
 // a wire from a control's output (right side) to another control's input (left side) is a control wire.
 import { DSP_KINDS, dspPins, dspConfig } from '/shared/dsp-schema.js';
 import { blockPanel } from './block-panels.js';
+import { renderProperties, dialog } from './properties.js';
 import { CAT, LOGIC_LABELS, catOf, controlsOf, prettyName, typeWord } from './catalog.js';
 import { openPicker, closePicker } from './picker.js';
 
@@ -279,7 +280,8 @@ function drawNode(n) {
   const c = CAT[n.cat], st = liveComp(n.id)?.status;
   const g = el('g', { class: `sn${sel.has(n.id) ? ' sel' : ''}`, 'data-node': n.id, transform: `translate(${n.obj.ui.x},${n.obj.ui.y})` });
   g.append(el('rect', { class: 'sn-body', width: W, height: n.h, rx: 6 }));
-  g.append(el('path', { d: `M0 6 a6 6 0 0 1 6 -6 h${W - 12} a6 6 0 0 1 6 6 v${HEADER - 6} h${-W} z`, fill: c.color }));
+  g.append(el('path', { d: `M0 6 a6 6 0 0 1 6 -6 h${W - 12} a6 6 0 0 1 6 6 v${HEADER - 6} h${-W} z`, fill: n.obj.ui?.color || c.color }));
+  if (n.obj.notes) g.append(el('title', {}, `${n.id}: ${n.obj.notes}`));
   const fitText = (t, max) => (t.length > max ? t.slice(0, max - 1) + '…' : t);
   const sub = n.obj.label && n.type !== 'station' ? `${typeLabel(n)} · ${n.obj.label}` : typeLabel(n);
   g.append(el('text', { x: 10, y: 16, class: 'sn-title' }, fitText(n.id, 24), el('title', {}, n.id)));
@@ -287,12 +289,12 @@ function drawNode(n) {
   if (st) g.append(el('circle', { cx: W - 12, cy: 12, r: 4.5, class: st.online ? 'sn-ok' : 'sn-bad' }, el('title', {}, st.text || '')));
   n.ins.forEach((name, i) => {
     const y = HEADER + 6 + i * ROW + ROW / 2;
-    g.append(el('text', { x: 10, y: y + 3.5, class: 'sn-pin-label' }, name));
+    g.append(el('text', { x: 10, y: y + 3.5, class: 'sn-pin-label' }, n.outs.length ? fitText(name, 13) : fitText(name, 26), el('title', {}, name)));
     g.append(el('circle', { cx: 0, cy: y, r: 5, class: 'pin audio', 'data-pin': `${n.id}|audio|in|${i}` }));
   });
   n.outs.forEach((name, i) => {
     const y = HEADER + 6 + i * ROW + ROW / 2;
-    g.append(el('text', { x: W - 10, y: y + 3.5, class: 'sn-pin-label', 'text-anchor': 'end' }, name));
+    g.append(el('text', { x: W - 10, y: y + 3.5, class: 'sn-pin-label', 'text-anchor': 'end' }, n.ins.length ? fitText(name, 13) : fitText(name, 26), el('title', {}, name)));
     g.append(el('circle', { cx: W, cy: y, r: 5, class: 'pin audio', 'data-pin': `${n.id}|audio|out|${i}` }));
   });
   if (n.audioRows && n.ctrl.length) g.append(el('line', { x1: 8, x2: W - 8, y1: HEADER + 6 + n.audioRows * ROW + 4, y2: HEADER + 6 + n.audioRows * ROW + 4, class: 'sn-sep' }));
@@ -538,7 +540,7 @@ function onUp(e) {
 // Wire a control pin to a control on a block chosen from a list (adds the pin if it isn't shown).
 function wireToControl(from, id, cx, cy) {
   const list = controlList(id).filter(k => from.side === 'in' || k.mode !== 'r');
-  if (!list.length) { api.toast(liveComp(id) ? `${id} has no controls to wire to.` : `Save & Deploy to list ${id}'s controls.`, true); return; }
+  if (!list.length) { api.toast(liveComp(id) ? `${id} has no controls to wire to.` : `Save to Core & Run to list ${id}'s controls.`, true); return; }
   openPicker({ x: cx, y: cy, title: `Wire ${from.id}.${from.key} ${from.side === 'out' ? 'to' : 'from'} a control on ${id}`, placeholder: `Search ${list.length} controls…`,
     items: list.map(k => ({ label: k.name, sub: typeWord(k), value: k.name })),
     onPick: it => connect(from, { id, kind: 'ctrl', side: from.side === 'out' ? 'in' : 'out', key: it.value }) });
@@ -664,7 +666,7 @@ function pinPicker(id, cx, cy) {
   const n = nodesById.get(id);
   if (!n) return;
   const list = controlList(id);
-  if (!list.length) { api.toast(liveComp(id) || id === 'Core' ? `${id} has no controls.` : `${id} has no controls yet. Add some in its properties, or Save & Deploy to list them.`, true); return; }
+  if (!list.length) { api.toast(liveComp(id) || id === 'Core' ? `${id} has no controls.` : `${id} has no controls yet. Add some in its properties, or Save to Core & Run to list them.`, true); return; }
   openPicker({ x: cx, y: cy, title: `Control pins on ${id}`, placeholder: `Search ${list.length} controls…`, keepOpen: true,
     hint: 'Click to show or hide a pin · Esc when done',
     items: () => { const cur = nodesById.get(id) || n; return list.map(k => ({ label: k.name, sub: typeWord(k), checked: cur.ctrl.includes(k.name), value: k.name })); },
@@ -729,6 +731,7 @@ function drawProps() {
   if (!propsEl) return;
   const { h, field, text, select } = api;
   propsEl.innerHTML = '';
+  propsEl.classList.remove('pg-host');
   const pad = h('div', { class: 'pad' });
   propsEl.append(pad);
   const d = api.design;
@@ -745,15 +748,9 @@ function drawProps() {
     pad.append(h('button', { class: 'ghost small danger', style: { marginTop: '12px' }, onclick: () => onKey({ type: 'keydown', key: 'Delete', preventDefault() {}, target: document.body }) }, 'Delete wire'));
     return;
   }
-  if (sel.size > 1) {
-    pad.append(h('h2', {}, `${sel.size} selected`),
-      h('div', { class: 'muted' }, 'Drag to move them together. ⌘C / ⌘V copies them with the wires between them. Delete removes them.'),
-      h('button', { class: 'ghost small danger', style: { marginTop: '12px' }, onclick: () => deleteNodes([...sel]) }, 'Delete selected'));
-    return;
-  }
   if (!sel.size) {
     pad.append(h('h2', {}, 'Schematic'),
-      h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Add blocks from the library, or double-click the canvas (or press /) and type what you want. Drag from a pin to wire it. Save & Deploy runs the design on this Mac mini.'),
+      h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Add blocks from the library, or double-click the canvas (or press /) and type what you want. Drag from a pin to wire it. Save to Core & Run runs the design on this Mac mini.'),
       h('table', { class: 't' }, [
         ['Add a block', 'double-click the canvas, / or Tab, then type'], ['Add a block already wired', 'drag a wire out of a pin, let go on empty space'],
         ['Wire', 'drag pin → pin (it snaps to the nearest pin)'], ['Wire to the next free input', 'drop the wire anywhere on a block'], ['Wire every channel', 'hold Shift as you let go'],
@@ -766,42 +763,35 @@ function drawProps() {
       h('div', { class: 'muted', style: { fontSize: '13px', marginTop: '4px' } }, '■ Square pins are controls. Wire a control\'s right side to another control\'s left side and the second follows the first. Click "+ control pins" on a block to choose which controls show.'));
     return;
   }
-  const id = [...sel][0], n = nodesById.get(id);
-  if (!n) return;
+  const nodes = [...sel].map(x => nodesById.get(x)).filter(Boolean);
+  if (!nodes.length) return;
+  const sameType = nodes.every(x => x.type === nodes[0].type);
+  if (nodes.length > 1 && (!sameType || nodes[0].type === 'core')) {
+    pad.append(h('h2', {}, `${nodes.length} selected`),
+      h('div', { class: 'muted' }, 'Select blocks of the same type to change their properties together. Drag to move them together. ⌘C / ⌘V copies them with the wires between them. Delete removes them.'),
+      h('button', { class: 'ghost small danger', style: { marginTop: '12px' }, onclick: () => deleteNodes([...sel]) }, 'Delete selected'));
+    return;
+  }
+  const n = nodes[0], id = n.id, multi = nodes.length > 1;
   const c = CAT[n.cat];
-  pad.append(h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' } },
-    h('span', { style: { width: '12px', height: '12px', borderRadius: '3px', background: c.color, flex: 'none' } }),
-    h('h2', { style: { margin: 0 } }, id), h('span', { class: 'muted' }, typeLabel(n))));
-  if (n.type !== 'core') {
-    const nameIn = h('input', { value: id, onchange: e => {
-      const v = e.target.value.trim();
-      if (v === id) return;
-      if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(v)) { api.toast('Code names start with a letter and use letters, numbers, - or _.', true); e.target.value = id; return; }
-      if (v.toLowerCase() === 'core' || d.components.some(x => x.id === v) || d.stations.some(x => x.id === v)) { api.toast(`"${v}" is already used.`, true); e.target.value = id; return; }
-      pushUndo(); renameEverywhere(id, v); n.obj.id = v; api.markDirty(); draw(); drawProps(); drawFloats();
-    } });
-    pad.append(field('Code name', nameIn, 'Renaming updates wires, panel buttons and snapshots.'));
-  }
-  if (n.type === 'core') {
-    pad.append(h('div', { class: 'muted' }, 'This Mac mini. It runs the design, does the audio processing, controls every device on the control port and serves the panels. Its status controls (Core.status, Core.dsp_load…) can be wired and put on panels.'));
-  } else if (n.type === 'station') {
-    const s = n.obj, url = `${location.origin}/p/${encodeURIComponent(s.id)}`;
-    pad.append(field('Name', text(s, 'name', { after: () => draw() })),
-      field('Shows panel', select(s, 'panelId', [['', '—'], ...d.panels.map(p => [p.id, p.name])])),
-      field('URL', h('a', { href: url, target: '_blank' }, url)));
-  } else {
-    pad.append(field('Label', text(n.obj, 'label', { after: () => draw() })),
-      field('External access', select(n.obj, 'access', [['none', 'None'], ['script', 'Scripts only'], ['external', 'External API (QRC)'], ['all', 'All']]), 'Companion / Crestron can reach it over QRC'));
-    const cfgBox = api.configEditor(n.obj);
-    let t = null;
-    const redrawSoon = () => { clearTimeout(t); t = setTimeout(() => draw(), 250); };
-    cfgBox.addEventListener('input', redrawSoon); cfgBox.addEventListener('change', redrawSoon);
-    pad.append(cfgBox);
-  }
+  propsEl.classList.add('pg-host');
+  pad.classList.add('pg-pad');
+  pad.append(h('div', { class: 'pg-head' },
+    h('span', { style: { width: '12px', height: '12px', borderRadius: '3px', background: n.obj.ui?.color || c.color, flex: 'none' } }),
+    h('div', { style: { minWidth: 0 } }, h('div', { class: 'pg-title' }, multi ? `${nodes.length} × ${typeLabel(n)}` : id), h('div', { class: 'muted', style: { fontSize: '12px' } }, multi ? nodes.map(x => x.id).join(', ') : typeLabel(n)))),
+    h('div', { class: 'pg-tools' },
+      !multi ? h('button', { class: 'ghost small', title: 'Double-click the block for the same', onclick: () => openFloat(id) }, 'Control panel') : null,
+      !multi && api.addToPanel && n.type !== 'station' ? h('button', { class: 'ghost small', title: 'Make touch-panel controls for this block (faders, buttons, meters) on a panel page', onclick: e => panelPicker(id, e.clientX, e.clientY) }, 'Put on a panel…') : null,
+      n.type !== 'core' ? h('button', { class: 'ghost small danger', onclick: () => deleteNodes(nodes.map(x => x.id)) }, multi ? 'Delete all' : 'Delete') : null));
+  // control pins (single block): Q-SYS lists them in Properties too
+  const extra = [];
+  if (!multi) {
+    const pinBox = h('div', { class: 'pg-pins' });
+    const pinPad = { append: (...k) => pinBox.append(...k) };
+    ((pad) => {
   // control pins
   const names = controlNames(n);
-  pad.append(h('h3', {}, 'Control pins'));
-  if (!names.length) pad.append(h('div', { class: 'muted' }, 'Save & Deploy to list this block\'s controls.'));
+  if (!names.length) pad.append(h('div', { class: 'muted' }, 'Save to Core & Run to list this block\'s controls.'));
   else {
     const filter = h('input', { placeholder: `Filter ${names.length} controls…`, oninput: () => paint() });
     const list = h('div', { style: { maxHeight: '260px', overflow: 'auto', border: '1px solid var(--line)', borderRadius: '6px', padding: '4px 8px', marginTop: '6px' } });
@@ -824,11 +814,33 @@ function drawProps() {
     paint();
     pad.append(filter, list);
   }
-  pad.append(h('div', { style: { display: 'flex', gap: '8px', marginTop: '14px', flexWrap: 'wrap' } },
-    h('button', { class: 'ghost small', onclick: () => openFloat(id) }, 'Open control panel'),
-    api.addToPanel && n.type !== 'station' ? h('button', { class: 'ghost small', title: 'Make touch-panel controls for this block (faders, buttons, meters) on a panel page', onclick: e => panelPicker(id, e.clientX, e.clientY) }, 'Put on a panel…') : null,
-    n.type !== 'core' ? h('button', { class: 'ghost small danger', onclick: () => deleteNodes([id]) }, 'Delete') : null));
+    })(pinPad);
+    extra.push({ title: 'Control Pins', closed: true, element: pinBox });
+  }
+  const info = api.drivers.find(d => d.type === n.type);
+  const kind = n.type.startsWith('dsp-') ? DSP_KINDS[n.type.slice(4)] : null;
+  renderProperties(pad, nodes, {
+    h, design: d, drivers: api.drivers, values: api.values, coreVersion: d.version,
+    markDirty: api.markDirty, pushUndo, draw: () => { clearTimeout(propsRedraw); propsRedraw = setTimeout(() => { draw(); drawFloats(); }, 60); }, rerender: () => drawProps(),
+    rename: (oldId, v) => {
+      v = String(v || '').trim();
+      if (v === oldId) return false;
+      if (!/^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(v)) { api.toast('Code names start with a letter and use letters, numbers, - or _.', true); drawProps(); return false; }
+      if (v.toLowerCase() === 'core' || d.components.some(x => x.id === v) || d.stations.some(x => x.id === v)) { api.toast(`"${v}" is already used.`, true); drawProps(); return false; }
+      if (floats.has(oldId)) { floats.set(v, floats.get(oldId)); floats.delete(oldId); }
+      renameEverywhere(oldId, v); nodesById.get(oldId).obj.id = v; sel.clear(); sel.add(v); draw(); drawProps(); drawFloats();
+      return true;
+    },
+    configDialog: (obj, label) => {
+      const box = api.configEditor(obj);
+      dialog(h, `${obj.id} · ${label}`, box, () => { draw(); drawProps(); drawFloats(); });
+    },
+    toast: api.toast,
+    description: { title: multi ? `${nodes.length} ${typeLabel(n)} blocks` : typeLabel(n), text: kind?.description || info?.description || (n.type === 'station' ? 'A touch screen: an iPad, tablet or PC that shows one of your panels at its own URL.' : n.type === 'core' ? 'This Mac mini, the Core: it runs the design.' : '') },
+    extraSections: extra,
+  });
 }
+let propsRedraw = 0;
 
 // ---------- floating control panels (double-click a block) ----------
 function openFloat(id) {
@@ -848,7 +860,7 @@ function drawFloats() {
       try { ed = blockPanel(n, { values: api.values, send: api.send, live, controls: live ? null : controlsOf(api.design, api.live, id) }); }
       catch (e) { console.error(e); ed = null; }
     }
-    const body = h('div', { class: 'cc-float-body' }, ed || (live ? api.liveControls(id) : h('div', { class: 'pad muted' }, 'This block has no controls yet. Add some in its properties, or Save & Deploy, then open it again.')));
+    const body = h('div', { class: 'cc-float-body' }, ed || (live ? api.liveControls(id) : h('div', { class: 'pad muted' }, 'This block has no controls yet. Add some in its properties, or Save to Core & Run, then open it again.')));
     const toggle = live ? h('button', { class: 'ghost small', title: 'Switch between the control panel and the full list of controls', onclick: () => { pos.list = !pos.list; drawFloats(); } }, pos.list ? 'Control panel' : 'Control list') : null;
     const head = h('div', { class: 'cc-float-head' }, h('strong', {}, id), h('span', { class: 'muted', style: { marginLeft: '6px', fontSize: '12px' } }, typeLabel(n) + (n.obj.label ? ` · ${n.obj.label}` : '')), h('span', { style: { flex: 1 } }),
       toggle, h('button', { class: 'ghost small', style: { marginLeft: '6px' }, onclick: () => { floats.delete(id); drawFloats(); } }, '✕'));

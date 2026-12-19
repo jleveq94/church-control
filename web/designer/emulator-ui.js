@@ -11,7 +11,7 @@ export async function renderEmulator(main, api) {
 
   add(h('div', { class: 'emu-hero' },
     h('div', {}, h('h2', { style: { margin: 0 } }, 'Emulate mode'),
-      h('div', { class: 'muted' }, 'This design is running on this computer, not a Mac mini. Dante inputs play simulated sources, and devices are simulated units that answer like the real thing. Change anything and press Save & Deploy, the same as on the real system.'))));
+      h('div', { class: 'muted' }, 'This design is running on this computer, not a Mac mini. Dante inputs play simulated sources, and devices are simulated units that answer like the real thing. Change anything and press Save to Core & Run, the same as on the real system.'))));
 
   // ---- listen ----
   const lvl = h('input', { type: 'range', min: -60, max: 0, step: 1, value: st.monitor <= -99 ? -20 : st.monitor, style: { width: '260px' } });
