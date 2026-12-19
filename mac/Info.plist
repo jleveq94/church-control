@@ -11,7 +11,7 @@
   <key>CFBundleShortVersionString</key><string>__VERSION__</string>
   <key>CFBundleVersion</key><string>__VERSION__</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
-  <key>LSUIElement</key><true/>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>Church Control processes audio from your sound card or Dante Virtual Soundcard.</string>
   <key>NSLocalNetworkUsageDescription</key><string>Church Control talks to the audio, video and lighting devices on your network and serves touch panels to tablets.</string>

@@ -43,6 +43,8 @@ let draftTimer = 0;
 function writeDraft() { clearTimeout(draftTimer); draftTimer = 0; try { design.name = $('#designName').value || design.name; localStorage.setItem(DRAFT_KEY, JSON.stringify({ design, baseVersion, savedAt: Date.now() })); } catch {} }
 function saveDraft() { clearTimeout(draftTimer); draftTimer = setTimeout(writeDraft, 400); }
 function clearDraft() { clearTimeout(draftTimer); try { localStorage.removeItem(DRAFT_KEY); } catch {} }
+// The Mac app asks this before it closes the designer window or quits.
+window.ccHasUnsavedChanges = () => dirty;
 function readDraft() { try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch { return null; } }
 function setDirty(v) {
   dirty = v;

@@ -11,6 +11,9 @@ on:
         required: true
   pull_request:
     paths: ['mac/**', 'server/**', 'engine/**', 'package.json', '.github/workflows/mac-app.yml']
+  push:
+    branches-ignore: [main]
+    paths: ['mac/**', '.github/workflows/mac-app.yml']
 
 permissions:
   contents: write
@@ -50,6 +53,11 @@ jobs:
           for i in $(seq 1 60); do curl -sf http://localhost:8088/api/info && break; sleep 1; done
           curl -sf http://localhost:8088/api/info
           curl -sf http://localhost:8088/designer/ | grep -qi '<html'
+          # the designer opens in the app's own window (not a browser)
+          for i in $(seq 1 30); do grep -q "window designer: loaded http://localhost:8088/designer/" "$HOME/Library/Logs/Church Control/runtime.log" && break; sleep 1; done
+          screencapture -x app-window.png || true
+          grep "\[app\]" "$HOME/Library/Logs/Church Control/runtime.log"
+          grep -q "window designer: loaded http://localhost:8088/designer/" "$HOME/Library/Logs/Church Control/runtime.log"
           echo; tail -n 30 "$HOME/Library/Logs/Church Control/runtime.log"
           ps -axo pid,ppid,command | grep -i "church control" | grep -v grep || true
           pkill -TERM -f "Contents/MacOS/Church Control"
@@ -63,6 +71,7 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.zip
+            app-window.png
       - name: Attach to the release
         if: env.TAG != ''
         env:
