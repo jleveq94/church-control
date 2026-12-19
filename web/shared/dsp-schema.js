@@ -60,6 +60,12 @@ export function gainRange(cfg = {}) {
   if (lo >= hi) [lo, hi] = hi > -100 ? [hi - 1, hi] : [-100, -99];
   return { lo, hi };
 }
+// Gain block ramp controls: rampControls on; rampMode 'discrete' with rampSteps steps (0 = continuous).
+export const rampOn = cfg => cfg?.rampControls === true || cfg?.rampControls === 'yes';
+export function rampSteps(cfg) {
+  if (!rampOn(cfg) || cfg.rampMode !== 'discrete') return 0;
+  return Math.max(1, Math.min(100, Math.round(Number(cfg.rampSteps) || 10)));
+}
 // Channel names: the Input / Output Labels properties name pins and console strips.
 export function pinLabel(cfg, side, i, fallback) {
   const l = (side === 'in' ? cfg?.inLabels : cfg?.outLabels)?.[i - 1];
@@ -108,7 +114,18 @@ export function dspControls(kind, cfg = {}) {
     case 'input': case 'output':
       each(ch, i => { add(`gain.${i}`, FADER); add(`mute.${i}`, BOOL); add(`invert.${i}`, BOOL); add(`meter.${i}`, METER); });
       break;
-    case 'gain': add('gain', FADER); add('mute', BOOL); add('invert', BOOL); break;
+    case 'gain':
+      add('gain', FADER); add('mute', BOOL); add('invert', BOOL);
+      // Q-SYS "Enable Ramp Controls": Increase / Decrease buttons that ramp the gain while held.
+      // These run in the Core (local), not in the audio engine.
+      if (rampOn(cfg)) {
+        add('increase', { type: 'bool', def: false, local: true, label: 'Increase (hold to ramp)' });
+        add('decrease', { type: 'bool', def: false, local: true, label: 'Decrease (hold to ramp)' });
+        add('holdoff', { type: 'float', min: 0, max: 60, units: 's', def: 0.5, decimals: 2, local: true, label: 'Hold Off' });
+        add('time', { type: 'float', min: 0, max: 60, units: 's', def: 5, decimals: 2, local: true, label: 'Ramp Time' });
+        if (rampSteps(cfg)) add('step', { type: 'int', min: 0, max: rampSteps(cfg), def: 0, mode: 'r', local: true, label: 'Step' });
+      }
+      break;
     case 'mixer':
       each(ch, i => { add(`input.${i}.gain`, FADER); add(`input.${i}.mute`, BOOL); });
       each(c.outputs, o => { add(`output.${o}.gain`, FADER); add(`output.${o}.mute`, BOOL); add(`output.${o}.level`, METER); });

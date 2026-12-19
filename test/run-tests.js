@@ -140,6 +140,41 @@ ok(!drv.some(d => d.type === 'qsys-core'), 'designer no longer offers a Q-SYS Co
 const reserved = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify({ ...design, components: [...design.components, { id: 'core', type: 'custom' }] }) }).then(r => r.json());
 ok(!reserved.ok && reserved.errors.some(e => e.includes('reserved')), 'the code name "Core" is reserved for the Mac mini');
 
+console.log('Q-SYS style properties: logic functions, gain ramp controls, fader range');
+const d1 = structuredClone(design);
+d1.components.push(
+  { id: 'X3', type: 'logic', config: { kind: 'xor', inputs: 3 } },
+  { id: 'Nand', type: 'logic', config: { kind: 'nand', inputs: 2 } },
+  { id: 'One', type: 'logic', config: { kind: 'oneofn', inputs: 3 } },
+  { id: 'Vol', type: 'dsp-gain', config: { channels: 2, minGain: -40, maxGain: 0, rampControls: true, rampMode: 'discrete', rampSteps: 4 } },
+  { id: 'Fine', type: 'dsp-gain', config: { channels: 1, rampControls: true } });
+ok((await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(d1) }).then(r => r.json())).ok, 'deploy a design with new logic functions and ramped gains');
+const liveVal = async a => { const [c, ...n] = a.split('.'); return (await fetch(`${base}/api/live`).then(r => r.json())).find(x => x.id === c)?.controls.find(k => k.name === n.join('.'))?.value; };
+ok(await waitFor(async () => (await liveVal('Nand.out')) === true && (await liveVal('X3.out')) === false && (await liveVal('One.out')) === false), 'NAND starts on; XOR and 1 of N start off');
+wsSend({ t: 'set', addr: 'X3.in.1', value: true }); wsSend({ t: 'set', addr: 'One.in.1', value: true });
+ok(await waitFor(() => val('X3.out') === true && val('One.out') === true), 'one input on: XOR and 1 of N turn on');
+wsSend({ t: 'set', addr: 'X3.in.2', value: true }); wsSend({ t: 'set', addr: 'One.in.2', value: true });
+ok(await waitFor(() => val('X3.out') === false && val('One.out') === false), 'two inputs on: XOR and 1 of N turn off');
+wsSend({ t: 'set', addr: 'Nand.in.1', value: true }); wsSend({ t: 'set', addr: 'Nand.in.2', value: true });
+ok(await waitFor(() => val('Nand.out') === false), 'NAND turns off when every input is on');
+const volMeta = (await fetch(`${base}/api/live`).then(r => r.json())).find(c => c.id === 'Vol').controls.find(k => k.name === 'gain');
+ok(volMeta.min === -40 && volMeta.max === 0, 'Min / Max Gain set the gain control\'s range');
+wsSend({ t: 'set', addr: 'Vol.gain', value: -25 });
+await waitFor(() => val('Vol.gain') === -25);
+wsSend({ t: 'set', addr: 'Vol.increase', value: true }); wsSend({ t: 'set', addr: 'Vol.increase', value: false });
+ok(await waitFor(() => val('Vol.gain') === -20 && val('Vol.step') === 2), 'discrete Increase moves to the next step up (−25 → −20 dB, step 2 of 4)');
+wsSend({ t: 'set', addr: 'Vol.decrease', value: true }); wsSend({ t: 'set', addr: 'Vol.decrease', value: false });
+ok(await waitFor(() => val('Vol.gain') === -30), 'discrete Decrease moves one step down');
+wsSend({ t: 'set', addr: 'Fine.holdoff', value: 0.1 }); wsSend({ t: 'set', addr: 'Fine.time', value: 1 }); wsSend({ t: 'set', addr: 'Fine.gain', value: -30 });
+await waitFor(() => val('Fine.gain') === -30);
+wsSend({ t: 'set', addr: 'Fine.increase', value: true });
+await new Promise(r => setTimeout(r, 500));
+wsSend({ t: 'set', addr: 'Fine.increase', value: false });
+const held = val('Fine.gain');
+ok(held > -20 && held < 12, `holding continuous Increase ramps the gain (−30 → ${held?.toFixed?.(1)} dB in 0.5 s)`);
+await new Promise(r => setTimeout(r, 300));
+ok(val('Fine.gain') === held, 'letting go stops the ramp');
+
 console.log('Q-SYS bridge driver (pointed at this core\'s own QRC API) + TCP device driver');
 const device = await fakeDevice(DEVICE);
 const d2 = structuredClone(design);

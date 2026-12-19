@@ -763,26 +763,24 @@ function drawProps() {
       h('div', { class: 'muted', style: { fontSize: '13px', marginTop: '4px' } }, '■ Square pins are controls. Wire a control\'s right side to another control\'s left side and the second follows the first. Click "+ control pins" on a block to choose which controls show.'));
     return;
   }
-  const nodes = [...sel].map(x => nodesById.get(x)).filter(Boolean);
-  if (!nodes.length) return;
+  const all = [...sel].map(x => nodesById.get(x)).filter(Boolean);
+  if (!all.length) return;
+  // Several blocks: the Core has no shared properties, so leave it out of the grid.
+  const nodes = all.length > 1 ? all.filter(x => x.type !== 'core') : all;
   const sameType = nodes.every(x => x.type === nodes[0].type);
-  if (nodes.length > 1 && (!sameType || nodes[0].type === 'core')) {
-    pad.append(h('h2', {}, `${nodes.length} selected`),
-      h('div', { class: 'muted' }, 'Select blocks of the same type to change their properties together. Drag to move them together. ⌘C / ⌘V copies them with the wires between them. Delete removes them.'),
-      h('button', { class: 'ghost small danger', style: { marginTop: '12px' }, onclick: () => deleteNodes([...sel]) }, 'Delete selected'));
-    return;
-  }
   const n = nodes[0], id = n.id, multi = nodes.length > 1;
+  const groupLabel = sameType ? typeLabel(n) : 'blocks';
   const c = CAT[n.cat];
   propsEl.classList.add('pg-host');
   pad.classList.add('pg-pad');
   pad.append(h('div', { class: 'pg-head' },
-    h('span', { style: { width: '12px', height: '12px', borderRadius: '3px', background: n.obj.ui?.color || c.color, flex: 'none' } }),
-    h('div', { style: { minWidth: 0 } }, h('div', { class: 'pg-title' }, multi ? `${nodes.length} × ${typeLabel(n)}` : id), h('div', { class: 'muted', style: { fontSize: '12px' } }, multi ? nodes.map(x => x.id).join(', ') : typeLabel(n)))),
+    h('span', { style: { width: '12px', height: '12px', borderRadius: '3px', background: sameType ? n.obj.ui?.color || c.color : 'var(--muted)', flex: 'none' } }),
+    h('div', { style: { minWidth: 0 } }, h('div', { class: 'pg-title' }, multi ? (sameType ? `${nodes.length} × ${groupLabel}` : `${nodes.length} blocks selected`) : id), h('div', { class: 'muted', style: { fontSize: '12px' } }, multi ? nodes.map(x => x.id).join(', ') : typeLabel(n)))),
     h('div', { class: 'pg-tools' },
       !multi ? h('button', { class: 'ghost small', title: 'Double-click the block for the same', onclick: () => openFloat(id) }, 'Control panel') : null,
       !multi && api.addToPanel && n.type !== 'station' ? h('button', { class: 'ghost small', title: 'Make touch-panel controls for this block (faders, buttons, meters) on a panel page', onclick: e => panelPicker(id, e.clientX, e.clientY) }, 'Put on a panel…') : null,
-      n.type !== 'core' ? h('button', { class: 'ghost small danger', onclick: () => deleteNodes(nodes.map(x => x.id)) }, multi ? 'Delete all' : 'Delete') : null));
+      n.type !== 'core' ? h('button', { class: 'ghost small danger', onclick: () => deleteNodes(nodes.map(x => x.id)) }, multi ? 'Delete all' : 'Delete') : null),
+    ...(multi && !sameType ? [h('div', { class: 'muted', style: { fontSize: '12px', flex: 'none', padding: '0 12px 8px' } }, 'Different kinds of block: only the properties they share are shown. Select blocks of one kind to change their own settings together.')] : []));
   // control pins (single block): Q-SYS lists them in Properties too
   const extra = [];
   if (!multi) {
@@ -836,7 +834,7 @@ function drawProps() {
       dialog(h, `${obj.id} · ${label}`, box, () => { draw(); drawProps(); drawFloats(); });
     },
     toast: api.toast,
-    description: { title: multi ? `${nodes.length} ${typeLabel(n)} blocks` : typeLabel(n), text: kind?.description || info?.description || (n.type === 'station' ? 'A touch screen: an iPad, tablet or PC that shows one of your panels at its own URL.' : n.type === 'core' ? 'This Mac mini, the Core: it runs the design.' : '') },
+    description: { title: multi ? `${nodes.length} ${groupLabel}${sameType ? ' blocks' : ''}` : typeLabel(n), text: kind?.description || info?.description || (n.type === 'station' ? 'A touch screen: an iPad, tablet or PC that shows one of your panels at its own URL.' : n.type === 'core' ? 'This Mac mini, the Core: it runs the design.' : '') },
     extraSections: extra,
   });
 }

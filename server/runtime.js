@@ -62,7 +62,7 @@ export class Runtime {
     for (const comp of this.engine.components.values()) {
       if (!comp.driver?.audio) continue;
       for (const [name, spec] of comp.driver.specs) {
-        if (spec.mode === 'r') continue;
+        if (spec.mode === 'r' || spec.local) continue;
         const m = comp.controls.get(name);
         if (m) items.push([comp.id, name, engineValue(spec, m.value)]);
       }

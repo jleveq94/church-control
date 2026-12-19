@@ -453,8 +453,20 @@ const EDITORS = {
     B.watch('delay', v => { ft.textContent = `≈ ${(Number(v) * 1.125).toFixed(1)} ft · ${(Number(v) * 0.343).toFixed(2)} m of air`; });
     return h('div', { class: 'ed-grid one' }, section('Delay', C.delay, row(sw(B, 'bypass', 'IN', { invert: true, color: C.delay }), knob(B, 'delay', 'Delay (ms)', C.delay)), ft));
   },
-  gain(B) {
-    return h('div', { class: 'ed-grid one' }, section('Gain', C.out, row(fader(B, 'gain', { height: 240, muteName: 'mute' }), h('div', { class: 'kcol' }, sw(B, 'invert', 'Ø', { color: C.input, cls: 'big' }), h('div', { class: 'kn-label' }, 'Polarity')))));
+  gain(B, comp) {
+    const ramp = B.spec('increase');
+    const hold = (name, label) => {
+      const b = h('button', { class: 'gc-big small', title: 'Click for one step; hold to ramp' }, label);
+      const up = () => { b.classList.remove('on'); B.set(name, false); };
+      b.addEventListener('pointerdown', e => { b.setPointerCapture?.(e.pointerId); b.classList.add('on'); B.set(name, true); });
+      b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
+      return b;
+    };
+    const rampCol = ramp ? h('div', { class: 'kcol', style: { gap: '8px' } },
+      hold('increase', '▲ Increase'), hold('decrease', '▼ Decrease'),
+      knob(B, 'holdoff', 'Hold Off', C.out), knob(B, 'time', 'Time', C.out),
+      B.spec('step') ? h('div', { class: 'kn-label' }, 'Step ', (() => { const v = h('strong', {}, '0'); B.watch('step', x => { v.textContent = `${x ?? 0} / ${B.spec('step').max}`; }); return v; })()) : null) : null;
+    return h('div', { class: 'ed-grid one' }, section('Gain', C.out, row(fader(B, 'gain', { height: 240, muteName: 'mute' }), h('div', { class: 'kcol' }, sw(B, 'invert', 'Ø', { color: C.input, cls: 'big' }), h('div', { class: 'kn-label' }, 'Polarity')), rampCol)));
   },
   input(B, comp) { return ioStrips(B, comp, 'Dante inputs', 'Dante in'); },
   output(B, comp) { return ioStrips(B, comp, 'Dante outputs', 'Dante out'); },
@@ -493,7 +505,25 @@ const EDITORS = {
   },
   router(B, comp) {
     const ins = Number(comp.config?.channels) || 4, outs = Number(comp.config?.outputs) || 1;
-    const grid = h('table', { class: 'mx' }, h('tr', {}, h('th', {}), Array.from({ length: ins + 1 }, (_, i) => h('th', {}, i ? pinLabel(comp.config, 'in', i, `In ${i}`) : 'None'))));
+    const style = comp.config?.selection || 'buttons'; // Q-SYS "Selection Controls"
+    const inName = i => (i ? pinLabel(comp.config, 'in', i, `In ${i}`) : 'None');
+    if (style === 'combo' || style === 'knob') {
+      const rows = Array.from({ length: outs }, (_, k) => {
+        const o = k + 1, name = `select.${o}`;
+        let ctl;
+        if (style === 'combo') {
+          ctl = h('select', { class: 'rt-combo', onchange: e => B.set(name, Number(e.target.value)) }, Array.from({ length: ins + 1 }, (_, i) => h('option', { value: i }, inName(i))));
+          B.watch(name, v => { ctl.value = String(Number(v) || 0); });
+        } else {
+          const label = h('div', { class: 'kn-label' });
+          B.watch(name, v => { label.textContent = inName(Number(v) || 0); });
+          ctl = h('div', { class: 'kcol' }, knob(B, name, '', C.eq), label);
+        }
+        return h('div', { class: style === 'combo' ? 'rt-row' : 'kcol' }, h('div', { class: 'strip-name' }, pinLabel(comp.config, 'out', o, `Out ${o}`)), ctl);
+      });
+      return h('div', { class: 'ed-grid one' }, section('Router', C.eq, h('div', { class: style === 'combo' ? 'rt-list' : 'krow' }, rows)));
+    }
+    const grid = h('table', { class: 'mx' }, h('tr', {}, h('th', {}), Array.from({ length: ins + 1 }, (_, i) => h('th', {}, inName(i)))));
     for (let o = 1; o <= outs; o++) {
       const tr = h('tr', {}, h('th', {}, pinLabel(comp.config, 'out', o, `Out ${o}`)));
       for (let i = 0; i <= ins; i++) {

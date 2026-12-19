@@ -4,7 +4,7 @@
 // its inputs and output lamp) and a laid-out panel for any other device, custom controls or the Core.
 // Before the design is deployed the panel still opens, with defaults, greyed out.
 import { dspEditor, globalCacheEditor, h, svgEl, Binder, knob, sw, choice, meter, led, fader, section, fmt, unitLabel, posOf, clamp, C } from './dsp-editors.js';
-import { prettyName, isMeterish, LOGIC_LABELS } from './catalog.js';
+import { prettyName, isMeterish, LOGIC_LABELS, LOGIC_GATES } from './catalog.js';
 
 // ctx: { values, send, live (running component or undefined), controls (design fallback list) }
 export function blockPanel(node, ctx) {
@@ -82,24 +82,30 @@ function snapshotPanel(comp, ctx) {
 }
 
 // ---------- Logic ----------
+const AND_PATH = 'M0 0 H34 A30 30 0 0 1 34 60 H0 Z', OR_PATH = 'M0 0 Q20 30 0 60 Q44 60 70 30 Q44 0 0 0 Z';
+// Gate shapes: [body, bubble on the output, extra input curve (XOR)]
 const LOGIC_DRAW = {
-  and: 'M0 0 H34 A30 30 0 0 1 34 60 H0 Z',
-  or: 'M0 0 Q20 30 0 60 Q44 60 70 30 Q44 0 0 0 Z',
-  not: 'M0 0 L56 30 L0 60 Z',
+  and: [AND_PATH], nand: [AND_PATH, true], or: [OR_PATH], nor: [OR_PATH, true], xor: [OR_PATH, false, true], xnor: [OR_PATH, true, true],
+  not: ['M0 0 L56 30 L0 60 Z', true],
 };
 function gateSymbol(kind, inputs) {
   const W = 150, H = 96, gx = 40, gy = 18;
   const g = svgEl('svg', { width: W, height: H, class: 'logic-svg' });
-  const ys = Array.from({ length: inputs }, (_, i) => gy + (60 * (i + 1)) / (inputs + 1));
-  for (const y of ys) g.append(svgEl('line', { x1: 0, y1: y, x2: gx + (kind === 'or' ? 10 : 0), y2: y, class: 'logic-wire' }));
-  const outX = kind === 'not' ? gx + 66 : gx + 70;
+  const shape = LOGIC_DRAW[kind];
+  const orish = shape && shape[0] === OR_PATH;
+  const show = Math.min(inputs, 8); // past 8 inputs, the symbol just shows 8 wires
+  const ys = Array.from({ length: show }, (_, i) => gy + (60 * (i + 1)) / (show + 1));
+  for (const y of ys) g.append(svgEl('line', { x1: 0, y1: y, x2: gx + (orish ? 10 : 0) - (shape?.[2] ? 8 : 0), y2: y, class: 'logic-wire' }));
+  const bodyEnd = kind === 'not' ? 56 : 70, bubble = shape?.[1];
+  const outX = gx + bodyEnd + (bubble ? 10 : 0);
   g.append(svgEl('line', { x1: outX, y1: gy + 30, x2: W, y2: gy + 30, class: 'logic-wire' }));
-  if (LOGIC_DRAW[kind]) {
-    g.append(svgEl('path', { d: LOGIC_DRAW[kind], transform: `translate(${gx} ${gy})`, class: 'logic-body' }));
-    if (kind === 'not') g.append(svgEl('circle', { cx: gx + 61, cy: gy + 30, r: 5, class: 'logic-body' }));
+  if (shape) {
+    g.append(svgEl('path', { d: shape[0], transform: `translate(${gx} ${gy})`, class: 'logic-body' }));
+    if (shape[2]) g.append(svgEl('path', { d: 'M-8 0 Q12 30 -8 60', transform: `translate(${gx} ${gy})`, class: 'logic-body', fill: 'none' }));
+    if (bubble) g.append(svgEl('circle', { cx: gx + bodyEnd + 5, cy: gy + 30, r: 5, class: 'logic-body' }));
   } else {
     g.append(svgEl('rect', { x: gx, y: gy - 4, width: 70, height: 68, rx: 6, class: 'logic-body' }));
-    const word = { flipflop: ['FLIP', 'FLOP'], delay: ['DELAY', '⏱'], startup: ['START', 'UP'] }[kind] || [kind.toUpperCase(), ''];
+    const word = { flipflop: ['FLIP', 'FLOP'], delay: ['DELAY', '⏱'], startup: ['START', 'UP'], oneofn: ['1 OF', 'N'] }[kind] || [kind.toUpperCase(), ''];
     g.append(svgEl('text', { x: gx + 35, y: gy + 26, class: 'logic-word' }, word[0]), svgEl('text', { x: gx + 35, y: gy + 44, class: 'logic-word' }, word[1]));
   }
   return g;
@@ -116,7 +122,7 @@ function logicPanel(comp, ctx) {
   const root = h('div', { class: 'dsp-ed' });
   const specs = specsOf(ctx);
   const ensure = (name, spec) => { if (!specs.has(name)) specs.set(name, spec); };
-  ensure('out', { type: 'bool', def: kind === 'not', mode: 'r' });
+  ensure('out', { type: 'bool', def: kind === 'not' || ['nand', 'nor', 'xnor'].includes(kind), mode: 'r' });
   const toggleIn = name => { ensure(name, { type: 'bool', def: false }); return sw(B, name, prettyName(name).replace(/^In /, 'In '), { color: '#d29922', cls: 'big' }); };
   const B = new Binder({ ...ctx, comp, specs }, root);
   const pulse = (name, label) => h('button', { class: 'gc-big small', onclick: () => fire(ctx, comp, name) }, label);
@@ -127,7 +133,7 @@ function logicPanel(comp, ctx) {
     ensure('on_delay', { type: 'float', min: 0, max: 600, units: 's', def: Number(cfg.onDelay) || 1, decimals: 1 });
     ensure('off_delay', { type: 'float', min: 0, max: 600, units: 's', def: Number(cfg.offDelay) || 0, decimals: 1 });
     extra = [knob(B, 'on_delay', 'On delay', '#d29922'), knob(B, 'off_delay', 'Off delay', '#d29922')];
-  } else if (kind === 'and' || kind === 'or') { ins = Array.from({ length: n }, (_, i) => toggleIn(`in.${i + 1}`)); symIns = n; }
+  } else if (LOGIC_GATES.includes(kind)) { ins = Array.from({ length: n }, (_, i) => toggleIn(`in.${i + 1}`)); symIns = n; }
   else if (kind === 'not') ins = [toggleIn('in')];
   else if (kind === 'startup') {
     ensure('delay', { type: 'float', min: 0, max: 600, units: 's', def: Number(cfg.delay) || 5, decimals: 1 });
@@ -140,6 +146,11 @@ function logicPanel(comp, ctx) {
     delay: 'The output follows the input after the on or off delay.',
     and: 'The output is on only while every input is on.',
     or: 'The output is on while any input is on.',
+    nand: 'The output is off only while every input is on.',
+    nor: 'The output is on only while every input is off.',
+    xor: 'The output is on while an odd number of inputs are on.',
+    xnor: 'The output is on while none, or an even number, of the inputs are on.',
+    oneofn: 'The output is on while exactly one input is on.',
     not: 'The output is the opposite of the input.',
     startup: 'Wire Out to anything that should happen when the system starts.',
   }[kind];

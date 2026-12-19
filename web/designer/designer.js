@@ -3,6 +3,7 @@ import { Live } from '/shared/live.js';
 import { DSP_KINDS, dspPins, dspConfig } from '/shared/dsp-schema.js';
 import { renderSchematic, refreshSchematic } from './schematic.js';
 import { openPicker } from './picker.js';
+import { dialog } from './properties.js';
 import { renderBlocks, blockConfigEditor, pickAndImport, dropTarget } from './blocks-ui.js';
 import { renderEmulator, designFileButtons } from './emulator-ui.js';
 import { renderPanels, panelCanvasNodes, addComponentToPanel } from './panel-editor.js';
@@ -91,17 +92,40 @@ async function loadAll() {
 }
 
 // Q-SYS "Load from Core & Connect": throw away local edits and open the design the Core is running.
+// File > Load from Core & Connect (F8): like Q-SYS, a list of Cores with their status and the design
+// each runs; pick one and load its design. This server is the one Core.
 async function loadFromCore() {
-  const core = await fetch('/api/design').then(r => r.json()).catch(() => null);
-  if (!core) { toast('Couldn\'t reach the Core.', true); return; }
-  if (dirty && !confirm(`Throw away your unsaved changes and load the design running on the Core (version ${core.version ?? '—'}${core.deployedAt ? `, saved ${new Date(core.deployedAt).toLocaleString()}` : ''})?`)) return;
-  design = normalize(core); baseVersion = core.version ?? null;
-  clearDraft();
-  $('#designName').value = design.name || '';
-  setDirty(false);
-  await refreshLive();
-  render();
-  toast(`Loaded "${design.name || 'Untitled design'}" (version ${baseVersion ?? '—'}) from the Core.`);
+  const [core, about] = await Promise.all([fetch('/api/design').then(r => r.json()).catch(() => null), fetch('/api/info').then(r => r.json()).catch(() => null)]);
+  const ok = !!core && Array.isArray(core.components);
+  const name = values['Core.name']?.v || 'This Mac mini';
+  const status = !core ? ['err', 'Error', 'Designer can\'t reach this Core on the network.'] : !ok ? ['err', 'Error', 'The Core isn\'t running a design.'] : ['ok', about?.emulate ? 'Available (emulating)' : 'Available', 'The Core is online.'];
+  let close;
+  const load = async () => {
+    close();
+    design = normalize(core); baseVersion = core.version ?? null;
+    clearDraft();
+    $('#designName').value = design.name || '';
+    setDirty(false);
+    await refreshLive();
+    render();
+    toast(`Loaded "${design.name || 'Untitled design'}" (version ${baseVersion ?? '—'}) from the Core.`);
+  };
+  const row = h('tr', { class: 'lc-row sel', title: status[2], ondblclick: () => ok && load() },
+    h('td', {}, h('span', { class: `lc-dot ${status[0]}` }), status[1]),
+    h('td', {}, h('strong', {}, name), h('div', { class: 'muted' }, location.host)),
+    h('td', {}, ok ? core.name || 'Untitled design' : '—'),
+    h('td', {}, ok ? `v${core.version ?? '—'}` : '—'),
+    h('td', {}, ok && core.deployedAt ? new Date(core.deployedAt).toLocaleString() : '—'),
+    h('td', {}, 'LAN / Local'));
+  const body = h('div', { class: 'lc' },
+    h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Choose a Core to load the design it is running. You can then change controls live, edit the design, and Save to Core & Run (F5) when you are ready.'),
+    h('table', { class: 't lc-table' }, h('tr', {}, ['Status', 'Core', 'Running design', 'Version', 'Saved', 'Path'].map(x => h('th', {}, x))), row),
+    dirty ? h('div', { class: 'lc-warn' }, 'You have unsaved changes. Loading from the Core throws them away. To keep them, close this and Save to Core & Run, or File ▸ Save design file.') : null,
+    h('div', { class: 'lc-actions' },
+      h('button', { class: 'ghost', title: 'Settings for this Core: name, network, audio, updates', onclick: () => { close(); tab = 'settings'; render(); } }, 'Manage Core'),
+      h('span', { style: { flex: 1 } }),
+      h('button', { class: 'primary', disabled: !ok, onclick: load }, dirty ? 'Discard Changes & Load' : 'Load From Selected Core')));
+  close = dialog(h, 'Load from Core & Connect', body, null, { closeLabel: 'Cancel' });
 }
 
 // File > New / Open / Save: design files on this computer.
@@ -492,8 +516,8 @@ function configEditor(c) {
     box.append(h('div', { class: 'note' }, 'Panel snapshot buttons: tap loads, hold 2 seconds saves (if allowed). Colors: grey empty, slate saved, blue loaded, amber changed since loading.'));
   }
   if (c.type === 'logic') {
-    box.append(h('div', { class: 'row' }, field('Kind', select(cfg, 'kind', [['flipflop', 'Flip-flop (toggle / set / reset)'], ['delay', 'Delay'], ['and', 'AND'], ['or', 'OR'], ['not', 'NOT'], ['startup', 'Startup trigger']], () => render()))));
-    if (cfg.kind === 'and' || cfg.kind === 'or') box.append(field('Inputs', text(cfg, 'inputs', { type: 'number', min: 2, max: 16 })));
+    box.append(h('div', { class: 'row' }, field('Kind', select(cfg, 'kind', [['flipflop', 'Flip-flop (toggle / set / reset)'], ['delay', 'Delay'], ['and', 'AND'], ['or', 'OR'], ['nand', 'NAND'], ['nor', 'NOR'], ['xor', 'XOR'], ['xnor', 'NOT XOR'], ['oneofn', '1 of N'], ['not', 'NOT'], ['startup', 'Startup trigger']], () => render()))));
+    if (['and', 'or', 'nand', 'nor', 'xor', 'xnor', 'oneofn'].includes(cfg.kind)) box.append(field('Inputs', text(cfg, 'inputs', { type: 'number', min: 2, max: 64 })));
     if (cfg.kind === 'delay') box.append(h('div', { class: 'row' }, field('On delay (s)', text(cfg, 'onDelay', { type: 'number' })), field('Off delay (s)', text(cfg, 'offDelay', { type: 'number' }))));
     if (cfg.kind === 'startup') box.append(field('Fire this many seconds after boot', text(cfg, 'delay', { type: 'number' })));
   }
@@ -671,16 +695,22 @@ $('#fileBtn').onclick = e => {
   const r = e.currentTarget.getBoundingClientRect();
   openPicker({ x: r.left, y: r.bottom + 4, title: 'File', search: false, items: [
     { label: 'New design', sub: 'start empty', value: newDesign },
-    { label: 'Open design file…', sub: 'from this computer', value: openDesignFile },
-    { label: 'Save design file', sub: 'download a copy', value: saveDesignFile },
-    { label: 'Load from Core', key: 'F8', sub: 'open the running design', value: loadFromCore },
+    { label: 'Open design file…', key: '⌘O', sub: 'from this computer', value: openDesignFile },
+    { label: 'Save design file', key: '⌘S', sub: 'download a copy', value: saveDesignFile },
+    { label: 'Load from Core & Connect…', key: 'F8', sub: 'open the running design', value: loadFromCore },
     { label: 'Save to Core & Run', key: 'F5', sub: 'run your design', value: deploy },
-    { label: 'Check design', value: () => $('#checkBtn').click() },
+    { label: 'Check design', key: '⇧F6', value: () => $('#checkBtn').click() },
   ], onPick: it => it.value() });
 };
+// Q-SYS Designer's keys: F5 Save to Core & Run, F8 Load from Core, Shift+F6 Check Design,
+// Ctrl/⌘+S save the design file, Ctrl/⌘+O open one.
 addEventListener('keydown', e => {
-  if (e.key === 'F5' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); deploy(); }
-  if (e.key === 'F8') { e.preventDefault(); loadFromCore(); }
+  const mod = e.metaKey || e.ctrlKey;
+  if (e.key === 'F5' && !mod) { e.preventDefault(); deploy(); }
+  else if (e.key === 'F8') { e.preventDefault(); loadFromCore(); }
+  else if (e.key === 'F6' && e.shiftKey) { e.preventDefault(); $('#checkBtn').click(); }
+  else if (mod && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveDesignFile(); }
+  else if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); openDesignFile(); }
 });
 // Unsaved edits are kept in this browser (see saveDraft), so closing the tab loses nothing.
 // Write a pending draft at once when the page is closed or reloaded.

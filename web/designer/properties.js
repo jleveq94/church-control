@@ -5,8 +5,8 @@
 //
 // A property: { key, label, desc, type: text|number|select|bool|color|textarea|readonly|action,
 //   choices: [[value, label]], min, max, placeholder, get(obj), set(obj, v), redraw, rebuild, single, run(objs) }
-import { DSP_KINDS, GAIN_RANGE_KINDS, dspPins } from '/shared/dsp-schema.js';
-import { LOGIC_LABELS } from './catalog.js';
+import { DSP_KINDS, GAIN_RANGE_KINDS, dspPins, rampOn } from '/shared/dsp-schema.js';
+import { LOGIC_LABELS, LOGIC_GATES } from './catalog.js';
 
 const collapsed = new Map(); // section title -> true when closed
 let search = '';
@@ -14,42 +14,86 @@ let search = '';
 const cfgProp = (key, label, desc, more = {}) => ({ key, label, desc, get: o => o.config?.[key], set: (o, v) => { (o.config ||= {})[key] = v; }, ...more });
 
 export const ACCESS_CHOICES = [['none', 'None'], ['script', 'Script'], ['external', 'External'], ['all', 'All']];
+const YES_NO = [['no', 'No'], ['yes', 'Yes']];
+const yesNo = (key, label, desc, more = {}) => cfgProp(key, label, desc, { type: 'select', choices: YES_NO, get: o => (o.config?.[key] === true || o.config?.[key] === 'yes' ? 'yes' : 'no'), set: (o, v) => { (o.config ||= {})[key] = v === 'yes'; }, ...more });
 
-function generalSection(objs, ctx) {
-  const single = objs.length === 1;
+// Q-SYS's last two sections on every component: Graphic Properties and Script Access Properties.
+function graphicSection(objs, ctx, { label = true } = {}) {
   const props = [];
-  if (single) props.push({ key: 'id', label: 'Code Name', type: 'text', single: true,
-    desc: 'The block\'s unique name. Control addresses use it (Code Name.control), and so do the QRC API, wires, panels and snapshots. Renaming updates them all. Letters, numbers, - and _, starting with a letter.',
-    get: o => o.id, set: (o, v) => ctx.rename(o.id, v) });
+  if (label) props.push({ key: 'label', label: 'Label', type: 'text', redraw: true, placeholder: '(none)',
+    desc: 'The name shown on the block in the schematic, under its Code Name. It is only for people reading the design: control addresses use the Code Name.', get: o => o.label, set: (o, v) => { o.label = v; } });
   props.push(
-    { key: 'label', label: 'Label', type: 'text', redraw: true, placeholder: '(none)', desc: 'A friendly name shown on the block in the schematic, under its Code Name. It doesn\'t change any control address.', get: o => o.label, set: (o, v) => { o.label = v; } },
-    { key: 'access', label: 'Script Access', type: 'select', choices: ACCESS_CHOICES,
-      desc: 'Who can reach this block\'s controls from outside the design. None (default): nothing outside. Script: reserved for scripts. External: the QRC API (Bitfocus Companion, Crestron, AMX, Q-SYS-style control). All: everything.',
-      get: o => o.access || 'none', set: (o, v) => { o.access = v; } },
-    { key: 'color', label: 'Color', type: 'color', redraw: true, desc: 'The color of the block\'s title bar on the schematic. Clear it to go back to the color for its kind.', get: o => o.ui?.color || '', set: (o, v) => { (o.ui ||= {}).color = v || undefined; } },
+    { key: 'position', label: 'Position', type: 'text', single: true, redraw: true, placeholder: 'x, y',
+      desc: 'Where the block sits on the schematic, as "horizontal, vertical" (for example "100, 100"). 0, 0 is the top left corner.',
+      get: o => (Number.isFinite(o.ui?.x) ? `${Math.round(o.ui.x)}, ${Math.round(o.ui.y)}` : ''),
+      set: (o, v) => { const m = String(v).match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/); if (!m) { ctx.toast('Type the position as two numbers, like 100, 100.', true); ctx.rerender(); return false; } (o.ui ||= {}).x = Number(m[1]); o.ui.y = Number(m[2]); } },
+    { key: 'color', label: 'Fill', type: 'color', redraw: true, desc: 'The color of the block on the schematic. Give related blocks the same color to group them (all the stage mics, everything for the lobby). Default goes back to the color for its kind.', get: o => o.ui?.color || '', set: (o, v) => { (o.ui ||= {}).color = v || undefined; } },
     { key: 'notes', label: 'Notes', type: 'textarea', redraw: true, placeholder: 'What it\'s for, where it is…', desc: 'Your notes about this block. They show when you hover over it on the schematic.', get: o => o.notes, set: (o, v) => { o.notes = v || undefined; } });
-  return { title: 'General', props };
+  return { title: 'Graphic Properties', props };
+}
+function scriptSection(objs, ctx, { access = true } = {}) {
+  const props = [];
+  if (objs.length === 1) props.push({ key: 'id', label: 'Code Name', type: 'text', single: true,
+    desc: 'The block\'s name for control. Control addresses use it (Code Name.control), and so do the QRC API, wires, panels and snapshots. It must be unique in the design; renaming updates every reference. Letters, numbers, - and _, starting with a letter.',
+    get: o => o.id, set: (o, v) => ctx.rename(o.id, v) });
+  if (access) props.push({ key: 'access', label: 'Script Access', type: 'select', choices: ACCESS_CHOICES,
+    desc: 'Who can reach this block\'s controls from outside the design. None (default): nothing outside the design. Script: only scripts and plugins inside the design. External: only other control systems, over the QRC remote-control protocol (Bitfocus Companion, Crestron, AMX, Q-SYS plugins). All: no restrictions.',
+    get: o => o.access || 'none', set: (o, v) => { o.access = v; } });
+  return { title: 'Script Access Properties', props };
 }
 
 // ---------- audio blocks ----------
-const KIND_TITLES = { input: 'Dante Inputs', output: 'Dante Outputs', channel: 'Channel Strip', gain: 'Gain', mixer: 'Matrix Mixer', router: 'Router', peq: 'Parametric Equalizer', comp: 'Compressor', gate: 'Gate', limiter: 'Limiter', delay: 'Delay', meter: 'Meter', siggen: 'Signal Generator', automix: 'Gain-Sharing Automixer' };
-const FIELD_DESC = {
-  channels: 'How many audio channels the block has. Each channel gets its own pins and controls.',
-  first: 'The first Dante Virtual Soundcard channel this block uses. With 8 channels starting at 9, it uses channels 9–16.',
-  outputs: 'How many output pins the block has.',
-  bands: 'How many EQ bands each channel gets (1–16). The first and last bands start as shelves.',
-  maxDelay: 'The longest delay the Delay control can be set to, in milliseconds. Memory is set aside for it.',
+const KIND_TITLES = { input: 'Dante Inputs', output: 'Dante Outputs', channel: 'Channel Strip', gain: 'Gain', mixer: 'Matrix Mixer', router: 'Router', peq: 'Parametric Equalizer', comp: 'Compressor', gate: 'Gate', limiter: 'Peak Limiter', delay: 'Delay', meter: 'Meter', siggen: 'Signal Generator', automix: 'Gain-Sharing Automixer' };
+// Kinds whose channel count is a Q-SYS style Channels section (Type: Mono / Stereo / Multi-Channel, Count).
+const CHANNEL_TYPE_KINDS = ['gain', 'peq', 'comp', 'gate', 'limiter', 'delay', 'meter'];
+const FIELD = {
+  input: { channels: ['Channel Count', 'How many Dante channels this block receives. Each gets an output pin, a gain, mute and polarity.'], first: ['First Dante Channel', 'The first Dante Virtual Soundcard receive channel this block uses. With 8 channels starting at 9, it uses channels 9–16.'] },
+  output: { channels: ['Channel Count', 'How many Dante channels this block sends. Each gets an input pin, a gain, mute and polarity.'], first: ['First Dante Channel', 'The first Dante Virtual Soundcard transmit channel this block uses. With 8 channels starting at 9, it uses channels 9–16.'] },
+  mixer: { channels: ['Input Count', 'How many inputs the mixer has. Each input gets a strip with a gain, a mute and a send to every output.'], outputs: ['Output Count', 'How many outputs the mixer has. Each output gets a master gain, mute and meter.'] },
+  router: { channels: ['Input Count', 'How many inputs the router has.'], outputs: ['Output Count', 'How many outputs the router has. Each output picks one input, or none.'] },
+  peq: { bands: ['Band Count', 'How many bands the equalizer has, from 1 to 16. The first and last bands start as shelves.'] },
+  delay: { maxDelay: ['Max Delay (ms)', 'The longest delay the Delay control can be set to, from 1 to 10,000 ms. It limits the control\'s range, and memory is set aside for it. Set it from the speaker that needs the most delay.'] },
+  automix: { channels: ['Channel Count', 'How many mics the automixer takes. Each mic gets a direct output; the last output is the mix.'] },
 };
+const PIN_NOTE = ' Changing it changes the pins and controls; wires to pins that no longer exist are removed when you Save to Core & Run.';
+const configField = (kind, f) => {
+  const [label, desc] = FIELD[kind]?.[f.key] || [f.label, f.hint || ''];
+  return cfgProp(f.key, label, `${desc} Range ${f.min}–${f.max}, default ${f.def}.${['channels', 'outputs', 'bands'].includes(f.key) ? PIN_NOTE : ''}`,
+    { type: 'number', min: f.min, max: f.max, placeholder: String(f.def), redraw: true, rebuild: true, get: o => o.config?.[f.key] ?? f.def });
+};
+const gainProps = () => [
+  cfgProp('maxGain', 'Max Gain (dB)', 'The top of the gain faders\' range, from −100 to +20 dB. Default +12. Lower it so nobody can push a level too hot from a panel. It must be above Min Gain.', { type: 'number', min: -100, max: 20, placeholder: '12' }),
+  cfgProp('minGain', 'Min Gain (dB)', 'The bottom of the gain faders\' range, from −100 to +20 dB. Default −60, where the fader is off. Raise it to stop a level being turned right down.', { type: 'number', min: -100, max: 20, placeholder: '-60' }),
+];
+function channelsSection(kind, objs) {
+  const f = DSP_KINDS[kind].config.find(x => x.key === 'channels');
+  const chOf = o => Number(o.config?.channels ?? f.def);
+  const typeOf = o => o.config?.channelType || (chOf(o) === 1 ? 'mono' : chOf(o) === 2 ? 'stereo' : 'multi');
+  if (kind === 'channel') return { title: 'Channels', props: [cfgProp('channels', 'Type', 'Mono: one channel. Stereo: two channels linked, so one set of controls works on both.' + PIN_NOTE,
+    { type: 'select', choices: [['1', 'Mono'], ['2', 'Stereo']], redraw: true, rebuild: true, get: o => String(chOf(o)), set: (o, v) => { (o.config ||= {}).channels = Number(v); } })] };
+  const props = [cfgProp('channelType', 'Type', `Mono: one input and one output. Stereo: two. Multi-Channel: choose the Count, from 2 to ${f.max}. Every channel gets the same settings.${PIN_NOTE}`,
+    { type: 'select', choices: [['mono', 'Mono'], ['stereo', 'Stereo'], ['multi', 'Multi-Channel']], redraw: true, rebuild: true, get: typeOf,
+      set: (o, v) => { const c = (o.config ||= {}); c.channelType = v; c.channels = v === 'mono' ? 1 : v === 'stereo' ? 2 : Math.max(2, Math.min(f.max, chOf(o) > 2 ? chOf(o) : 4)); } })];
+  if (objs.every(o => typeOf(o) === 'multi')) props.push(cfgProp('channels', 'Count', `How many channels, from 2 to ${f.max}.${PIN_NOTE}`,
+    { type: 'number', min: 2, max: f.max, placeholder: '4', redraw: true, rebuild: true, get: chOf }));
+  return { title: 'Channels', props };
+}
 function dspSections(kind, objs) {
   const k = DSP_KINDS[kind];
   const out = [];
-  if (k.config.length) out.push({ title: KIND_TITLES[kind] || k.label, props: k.config.map(f => cfgProp(f.key, f.label,
-    `${FIELD_DESC[f.key] || f.hint || ''} Range ${f.min}–${f.max}, default ${f.def}.${f.key === 'channels' || f.key === 'outputs' || f.key === 'bands' ? ' Changing it changes the pins and controls when you deploy; wires to pins that no longer exist are removed.' : ''}`.trim(),
-    { type: 'number', min: f.min, max: f.max, placeholder: String(f.def), redraw: true, rebuild: true, get: o => o.config?.[f.key] ?? f.def })) });
-  if (GAIN_RANGE_KINDS.includes(kind)) out.push({ title: 'Gain', props: [
-    cfgProp('minGain', 'Min Gain (dB)', 'The bottom of the gain faders\' range, from −100 to +20 dB. Default −60 (the bottom is off).', { type: 'number', min: -100, max: 20, placeholder: '-60' }),
-    cfgProp('maxGain', 'Max Gain (dB)', 'The top of the gain faders\' range, from −100 to +20 dB. Default +12. Lower it to stop anyone pushing a level too hot from a panel.', { type: 'number', min: -100, max: 20, placeholder: '12' }),
-  ] });
+  const props = k.config.filter(f => !(f.key === 'channels' && (CHANNEL_TYPE_KINDS.includes(kind) || kind === 'channel'))).map(f => configField(kind, f));
+  if (GAIN_RANGE_KINDS.includes(kind)) props.push(...gainProps());
+  if (kind === 'gain') {
+    const ramp = objs.every(o => rampOn(o.config)), discrete = ramp && objs.every(o => o.config?.rampMode === 'discrete');
+    props.push(yesNo('rampControls', 'Enable Ramp Controls', 'Yes adds Increase and Decrease buttons with Hold Off and Time controls. Click a button for one step; hold it to ramp the gain. Handy for volume up / down buttons on a panel.', { redraw: true, rebuild: true }));
+    if (ramp) props.push(cfgProp('rampMode', 'Mode', 'Continuous: a click moves the gain 1 dB, and holding glides from Min Gain to Max Gain over Time. Discrete: the range is split into a number of steps, and each click or tick moves one step. A Step control shows where it is.',
+      { type: 'select', choices: [['continuous', 'Continuous'], ['discrete', 'Discrete']], redraw: true, rebuild: true, get: o => o.config?.rampMode || 'continuous' }));
+    if (discrete) props.push(cfgProp('rampSteps', 'Number of Steps', 'How many steps it takes to go from Min Gain to Max Gain, from 1 to 100.', { type: 'number', min: 1, max: 100, placeholder: '10', redraw: true }));
+  }
+  if (kind === 'router') props.push(cfgProp('selection', 'Selection Controls', 'How the control panel shows each output\'s choice. Crosspoint Buttons: a grid with a button per input. Combo Boxes: a drop-down list per output. Knobs: a knob per output. You can pick the same input for several outputs either way.',
+    { type: 'select', choices: [['buttons', 'Crosspoint Buttons'], ['combo', 'Combo Boxes'], ['knob', 'Knobs']], get: o => o.config?.selection || 'buttons' }));
+  if (props.length) out.push({ title: `${KIND_TITLES[kind] || k.label} Properties`, props });
+  if (CHANNEL_TYPE_KINDS.includes(kind) || kind === 'channel') out.push(channelsSection(kind, objs));
   // channel names
   const o0 = objs[0];
   const pins = dspPins(kind, { ...o0.config, inLabels: [], outLabels: [] });
@@ -70,10 +114,10 @@ function dspSections(kind, objs) {
 
 // ---------- control blocks ----------
 function snapshotSections(objs, ctx) {
-  return [{ title: 'Snapshot Bank', props: [
-    cfgProp('count', 'Number of Snapshots', 'How many snapshots the bank has, from 1 to 24. Each gets Load and Save buttons and a match state.', { type: 'number', min: 1, max: 24, placeholder: '8', redraw: true, get: o => o.config?.count ?? 8 }),
+  return [{ title: 'Snapshot Bank Properties', props: [
+    cfgProp('count', 'Snapshot Count', 'How many snapshots the bank can save and load, from 1 to 24 (default 8). Each gets Load and Save buttons and a match state.', { type: 'number', min: 1, max: 24, placeholder: '8', redraw: true, get: o => o.config?.count ?? 8 }),
     cfgProp('ramp', 'Ramp Time (s)', 'How long a recall takes to glide to the saved values, from 0 to 60 seconds. On/off switches and choices change halfway through the ramp. Also a control (ramp) you can change live.', { type: 'number', min: 0, max: 60, placeholder: '0' }),
-    cfgProp('mode', 'Mode', 'Normal: Save stores, Load recalls. Write Protect: Save buttons are disabled, so nobody overwrites a snapshot from a panel. Scene: loading a snapshot first saves the changes to the one that was loaded, like scenes on a console.', { type: 'select', choices: [['normal', 'Normal'], ['write-protect', 'Write Protect'], ['scene', 'Scene (save before switching)']], get: o => o.config?.mode || 'normal' }),
+    cfgProp('mode', 'Mode', 'Normal (default): every button works; Save stores, Load recalls. Scene: loading a snapshot first saves the current settings into the one that was loaded, so a rehearsal can set each scene as it goes. WriteProtect: the Save buttons are disabled, so nobody can overwrite a snapshot from a panel.', { type: 'select', choices: [['normal', 'Normal'], ['scene', 'Scene'], ['write-protect', 'WriteProtect']], get: o => o.config?.mode || 'normal' }),
   ] }, { title: 'Contents', props: [
     { key: 'members', label: 'Controls in this bank', type: 'action', button: 'Edit…', desc: 'The controls this bank saves and recalls. Add whole blocks (every control they have) or single controls like Main.output.1.gain.',
       get: o => { const m = (o.config?.members || []).filter(Boolean); return m.length ? `${m.length} item${m.length === 1 ? '' : 's'}: ${m.slice(0, 3).join(', ')}${m.length > 3 ? '…' : ''}` : 'Empty'; },
@@ -84,14 +128,14 @@ function snapshotSections(objs, ctx) {
 function logicSections(objs) {
   const kind = objs[0].config?.kind || 'flipflop';
   const same = objs.every(o => (o.config?.kind || 'flipflop') === kind);
-  const props = [cfgProp('kind', 'Logic Type', 'Flip-flop: Toggle flips the output, Set turns it on, Reset turns it off. Delay: the output follows the input after a delay. AND: on while every input is on. OR: on while any input is on. NOT: the opposite of its input. Startup trigger: fires once after the Core starts.',
+  const props = [cfgProp('kind', 'Function', 'Flip-flop: Toggle flips the output, Set turns it on, Reset turns it off. Delay timer: the output follows the input after a delay. AND: on while every input is on. OR: on while any input is on. NAND: off only while every input is on. NOR: on only while every input is off. XOR: on while an odd number of inputs are on. NOT XOR: on while none or an even number are on. 1 of N: on while exactly one input is on. NOT: the opposite of its input. Startup trigger: fires once after the Core starts.',
     { type: 'select', choices: Object.entries(LOGIC_LABELS), redraw: true, rebuild: true, get: o => o.config?.kind || 'flipflop' })];
-  if (same && (kind === 'and' || kind === 'or')) props.push(cfgProp('inputs', 'Input Count', 'How many inputs the gate has, from 2 to 16.', { type: 'number', min: 2, max: 16, placeholder: '2', redraw: true }));
+  if (same && LOGIC_GATES.includes(kind)) props.push(cfgProp('inputs', 'Input Count', 'How many inputs the function has, from 2 to 64.', { type: 'number', min: 2, max: 64, placeholder: '2', redraw: true }));
   if (same && kind === 'delay') props.push(
     cfgProp('onDelay', 'On Delay (s)', 'How long the input has to stay on before the output turns on. Also a live control (on_delay).', { type: 'number', min: 0, max: 600, placeholder: '1' }),
     cfgProp('offDelay', 'Off Delay (s)', 'How long after the input turns off the output turns off. Also a live control (off_delay).', { type: 'number', min: 0, max: 600, placeholder: '0' }));
   if (same && kind === 'startup') props.push(cfgProp('delay', 'Delay After Start (s)', 'How many seconds after the Core starts the output fires. Give devices time to boot.', { type: 'number', min: 0, max: 600, placeholder: '5' }));
-  return [{ title: 'Logic', props }];
+  return [{ title: 'Control Function Properties', props }];
 }
 
 function blockFileSections(objs, info) {
@@ -143,7 +187,7 @@ function deviceSections(type, objs, ctx) {
 
 function stationSections(objs, ctx) {
   const s = objs[0];
-  return [{ title: 'Station', props: [
+  return [{ title: 'Station Properties', props: [
     { key: 'name', label: 'Name', type: 'text', redraw: true, desc: 'The screen\'s name, e.g. "Booth iPad".', get: o => o.name, set: (o, v) => { o.name = v; } },
     { key: 'panelId', label: 'Shows Panel', type: 'select', choices: [['', '—'], ...ctx.design.panels.map(p => [p.id, p.name])], desc: 'Which panel this screen shows. Change it and deploy; the screen reloads by itself.', get: o => o.panelId || '', set: (o, v) => { o.panelId = v; } },
     { key: 'url', label: 'URL', type: 'readonly', single: true, desc: 'Open this address on the tablet or screen and add it to the home screen. It stays the same when you change which panel it shows.', get: () => `${location.origin}/p/${encodeURIComponent(s.id)}` },
@@ -151,24 +195,24 @@ function stationSections(objs, ctx) {
 }
 
 export function sectionsFor(nodes, ctx) {
-  const objs = nodes.map(n => n.obj), type = nodes[0].type;
-  if (type === 'core') return [{ title: 'Core', props: [
+  const objs = nodes.map(n => n.obj), types = new Set(nodes.map(n => n.type)), type = nodes[0].type;
+  if (types.size > 1) { // different kinds: only the properties they share, as in Q-SYS
+    const stations = types.has('station');
+    return [graphicSection(objs, ctx, { label: !stations }), scriptSection(objs, ctx, { access: !stations })];
+  }
+  if (type === 'core') return [{ title: 'Core Properties', props: [
     { key: 'name', label: 'Name', type: 'readonly', desc: 'Set the Core\'s name in Settings.', get: () => ctx.values['Core.name']?.v || 'This Mac mini' },
     { key: 'design', label: 'Running Design', type: 'readonly', desc: 'The design the Core is running now.', get: () => `${ctx.design.name || 'Untitled'} · version ${ctx.coreVersion ?? '—'}` },
     { key: 'what', label: 'Role', type: 'readonly', desc: 'This Mac mini runs the design: audio processing, device control on the control port, and the touch panels.', get: () => 'Audio, control and panels' },
   ] }];
-  if (type === 'station') return [generalSectionFor(objs, ctx, true), ...stationSections(objs, ctx)];
-  const out = [generalSection(objs, ctx)];
+  if (type === 'station') return [...stationSections(objs, ctx), graphicSection(objs, ctx, { label: false }), scriptSection(objs, ctx, { access: false })];
+  const out = [];
   if (type.startsWith('dsp-')) out.push(...dspSections(type.slice(4), objs));
   else if (type === 'snapshot-bank') out.push(...snapshotSections(objs, ctx));
   else if (type === 'logic') out.push(...logicSections(objs));
   else out.push(...deviceSections(type, objs, ctx));
+  out.push(graphicSection(objs, ctx), scriptSection(objs, ctx));
   return out;
-}
-function generalSectionFor(objs, ctx, station) {
-  const g = generalSection(objs, ctx);
-  if (station) g.props = g.props.filter(p => p.key !== 'label');
-  return g;
 }
 
 // ---------- rendering ----------
@@ -265,11 +309,11 @@ function editor(p, objs, ctx) {
 }
 
 // ---------- dialogs ----------
-export function dialog(h, title, body, onClose) {
+export function dialog(h, title, body, onClose, { closeLabel = 'Done' } = {}) {
   const close = () => { wrap.remove(); removeEventListener('keydown', key, true); onClose?.(); };
   const key = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
   const wrap = h('div', { class: 'pg-modal-bg', onclick: e => { if (e.target === wrap) close(); } },
-    h('div', { class: 'pg-modal' }, h('div', { class: 'pg-modal-head' }, h('strong', {}, title), h('span', { style: { flex: 1 } }), h('button', { class: 'primary small', onclick: close }, 'Done')), h('div', { class: 'pg-modal-body' }, body)));
+    h('div', { class: 'pg-modal' }, h('div', { class: 'pg-modal-head' }, h('strong', {}, title), h('span', { style: { flex: 1 } }), h('button', { class: closeLabel === 'Done' ? 'primary small' : 'ghost small', onclick: close }, closeLabel)), h('div', { class: 'pg-modal-body' }, body)));
   addEventListener('keydown', key, true);
   document.body.append(wrap);
   return close;
