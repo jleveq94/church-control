@@ -42,6 +42,12 @@ export class AudioHost extends EventEmitter {
     if (monitorChanged) this.send({ cmd: 'monitor', gain: this.sim.monitor });
   }
 
+  // System mute: every Dante output silent. Sent again whenever the engine (re)connects.
+  setSystemMute(on) {
+    this.sysMute = !!on;
+    if (this.sock) this.send({ cmd: 'sysmute', on: this.sysMute });
+  }
+
   get enabled() { return this.cfg.enabled !== false; }
 
   start() {
@@ -86,6 +92,7 @@ export class AudioHost extends EventEmitter {
       this.sock = s;
       this._status('running', 'Running');
       if (this.cfg.emulate) this._sendSim();
+      if (this.sysMute) this.send({ cmd: 'sysmute', on: true });
       if (this.graph) this._sendGraph().catch(() => {});
     });
     s.on('data', d => {
@@ -154,7 +161,7 @@ export class AudioHost extends EventEmitter {
     return {
       state: this.state, ok: this.state === 'running' || this.state === 'off',
       text: this.state === 'running' ? `${i.device || 'audio device'} · ${i.inputs ?? '?'} in / ${i.outputs ?? '?'} out · ${i.rate ? i.rate / 1000 : '?'} kHz · block ${i.block ?? '?'}` : this.text,
-      cpu: this.state === 'running' ? i.cpu ?? 0 : 0, xruns: i.xruns ?? 0, device: i.device || '', silent: !!this.forceNull,
+      cpu: this.state === 'running' ? i.cpu ?? 0 : 0, xruns: i.xruns ?? 0, device: i.device || '', silent: !!this.forceNull, systemMute: !!i.sysMute,
     };
   }
 

@@ -175,6 +175,16 @@ ok(held > -20 && held < 12, `holding continuous Increase ramps the gain (âˆ’30 â
 await new Promise(r => setTimeout(r, 300));
 ok(val('Fine.gain') === held, 'letting go stops the ramp');
 
+console.log('System mute');
+{
+  const meta = (await fetch(`${base}/api/live`).then(r => r.json())).find(c => c.id === 'Core').controls.find(k => k.name === 'system_mute');
+  ok(meta && meta.type === 'bool' && meta.mode === 'rw' && meta.value === false, 'the Core has a System mute control, off to start');
+  wsSend({ t: 'set', addr: 'Core.system_mute', value: true });
+  ok(await waitFor(async () => (await fetch(`${base}/api/audio`).then(r => r.json())).systemMute === true, 6000), 'turning it on mutes every Dante output in the audio engine');
+  wsSend({ t: 'set', addr: 'Core.system_mute', value: false });
+  ok(await waitFor(async () => (await fetch(`${base}/api/audio`).then(r => r.json())).systemMute === false, 6000), 'and turning it off unmutes them');
+}
+
 console.log('Sequencer and When blocks');
 {
   const { whenWindows } = await import('../server/drivers/logic.js');

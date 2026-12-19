@@ -1,6 +1,27 @@
-# The designer in its own window
+# Own app window, signal tracing, voice detector, Sequencer and When
 
 ## What's new
+
+### Signal tracing
+- Press **T** (or click **Trace** under the schematic) and select a wire, pin, flag or block. Its whole signal path lights up, upstream to the source and downstream to every destination. Everything else dims.
+- The trace follows audio through blocks (channel by channel through EQs, gains and delays; through every input on mixers) and control through logic blocks. It also follows flags onto other pages: a dot on a page tab means the signal goes on there.
+- **Lock** (⇧T) keeps the path lit while you select and edit other things.
+
+### Voice detector
+- A new audio block (under *Delay & utilities*) that tells speech from music, noise and tones.
+- Its **Voice** output turns on while someone is talking. Use it for ducking, a "pastor is speaking" lamp or camera presets.
+- Settings: threshold, hold time and minimum level. It also shows a confidence bar and the noise floor.
+- Optional audio output that only passes sound while there is speech, with look-ahead so the first syllable isn't cut.
+
+### Sequencer and When logic blocks
+- **Sequencer:** up to 32 steps that turn on one after another, each with its own delay and on-time (0 = stays on). **Off** runs them in reverse. Has loop and stop. Use it for amp racks, projector power or anything that must come on in order.
+- **When:** a weekly schedule. Tick the days and set the start time and how long it lasts. **Active** is on during the window; **Start** and **End** pulse at the edges. Wire it to a Sequencer, a snapshot or a mute.
+- Both have their own control panels (double-click the block).
+
+### System mute
+- **Core → System mute** silences every Dante output at once, with a short fade. It stays on through restarts.
+- While it's on, the designer shows a red **SYSTEM MUTE** badge; click it to unmute. Put it on a touch panel like any other control.
+
 
 ### A real Mac app window
 - The designer opens in the app's **own window** instead of your web browser.

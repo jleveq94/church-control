@@ -65,6 +65,18 @@ function markDirty() { if (design) syncFlags(design); setDirty(true); saveDraft(
 function compDef(id) { return design.components.find(c => c.id === id); }
 function liveComp(id) { return live.find(c => c.id === id); }
 
+// System mute: a red badge in the header while every Dante output is muted; click it to unmute.
+function paintSystemMute(on) {
+  let b = document.getElementById('sysMuteBadge');
+  if (!on) { b?.remove(); return; }
+  if (b) return;
+  b = document.createElement('button');
+  b.id = 'sysMuteBadge'; b.className = 'sysmute-badge'; b.textContent = 'SYSTEM MUTE';
+  b.title = 'Every Dante output is muted (Core → System mute). Click to unmute.';
+  b.onclick = () => { if (confirm('Unmute all Dante outputs?')) liveConn.send({ t: 'set', addr: 'Core.system_mute', value: false }); };
+  (document.getElementById('emuBadge') || document.querySelector('header .brand')).after(b);
+}
+
 // ---------- data ----------
 async function loadAll() {
   info = await fetch('/api/info').then(r => r.json()).catch(() => info);
@@ -202,6 +214,7 @@ const liveConn = new Live({
   onStatus: ok => { $('#conn').className = `dot ${ok ? 'ok' : 'bad'}`; },
   onVals: vals => {
     Object.assign(values, vals);
+    if ('Core.system_mute' in vals) paintSystemMute(!!vals['Core.system_mute'].v);
     for (const [a, pl] of Object.entries(vals)) {
       document.querySelectorAll(`[data-live="${CSS.escape(a)}"]`).forEach(n => { n.textContent = pl.s === '' && typeof pl.v === 'boolean' ? String(pl.v) : (pl.s ?? String(pl.v)); });
       document.querySelectorAll(`[data-livein="${CSS.escape(a)}"]`).forEach(n => n.cc_set?.(pl));

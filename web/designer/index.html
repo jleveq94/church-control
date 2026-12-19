@@ -101,6 +101,15 @@
   .flag-text { font-size: 10.5px; font-weight: 600; fill: #101828; pointer-events: none; }
   .flag.bad .flag-body { stroke: #d92d20; stroke-dasharray: 3 2; fill: #fef3f2; }
   .flag.sel .flag-body, .flag:hover .flag-body { stroke: #2f6fe4; stroke-width: 2.2; }
+  .tracing .wire:not(.traced):not(.temp) { opacity: .15; }
+  .tracing .sn:not(.traced) { opacity: .35; }
+  .tracing .flag:not(.traced) { opacity: .3; }
+  .wire.traced { stroke: #e8590c; stroke-width: 3.2; opacity: 1; }
+  .flag.traced .flag-body { stroke: #e8590c; stroke-width: 2.4; }
+  .pin.traced { stroke: #e8590c; stroke-width: 2.5; }
+  .sn.traced .sn-body { stroke: #e8590c; }
+  .trace-btn.on { background: #e8590c; color: #fff; border-color: #e8590c; }
+  .page-tab-trace { width: 7px; height: 7px; border-radius: 50%; background: #e8590c; display: inline-block; }
   .flag-edit { position: absolute; z-index: 20; width: 220px; background: #fff; border: 1px solid #2f6fe4; border-radius: 8px; padding: 6px; box-shadow: 0 6px 20px rgba(16,24,40,.18); }
   .flag-edit-in { width: 100%; box-sizing: border-box; font-size: 14px; }
   .flag-edit-help { font-size: 11px; color: #667085; margin-top: 4px; }
@@ -349,6 +358,7 @@
   .gc-rx { color: #e6e8ec; }
   .dropping { outline: 3px dashed #2f6fe4; outline-offset: -6px; background: #f0f6ff; }
   .emu-badge { background: #f5a623; color: #1b1f27; font-weight: 800; font-size: 11px; letter-spacing: .8px; padding: 4px 9px; border-radius: 999px; margin-left: 10px; cursor: pointer; animation: emuPulse 2.4s ease-in-out infinite; }
+  .sysmute-badge { white-space: nowrap; background: #d64545; color: #fff; font-weight: 800; font-size: 11px; letter-spacing: .8px; padding: 4px 10px; border-radius: 999px; margin-left: 10px; border: 0; cursor: pointer; animation: emuPulse 1.2s ease-in-out infinite; }
   @keyframes emuPulse { 50% { box-shadow: 0 0 0 4px rgba(245,166,35,.25); } }
   body.emulating header { box-shadow: inset 0 -3px 0 #f5a623; }
   .emu-hero { display: flex; gap: 16px; align-items: flex-start; background: #fff8eb; border: 1px solid #f5d28c; border-radius: 10px; padding: 14px 16px; margin-bottom: 8px; }

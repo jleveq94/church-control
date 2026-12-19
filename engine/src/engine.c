@@ -57,6 +57,8 @@ static struct {
   ma_device device; ma_context ctx; int deviceOk;
   // Emulate mode: simulated Dante inputs, output to the computer's speakers (muted until asked)
   int simIn, playbackOnly; SimSrc sim[CC_MAXCH]; float *simBuf; float monitorDb, monitorCur;
+  // System mute: every Dante output to silence (ramped over 50 ms). Meters still show the signal.
+  _Atomic int sysMute; float sysGain;
 } E;
 
 static double now_s(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec * 1e-9; }
@@ -106,6 +108,17 @@ static void process(const float *in, float *out, int n) {
     }
   }
 done:;
+  {
+    float target = atomic_load(&E.sysMute) ? 0.0f : 1.0f, g = E.sysGain;
+    if (g != target || target == 0.0f) {
+      float step = 1.0f / (E.rate * 0.05f);
+      for (int k = 0; k < n; k++) {
+        if (g < target) { g += step; if (g > target) g = target; } else if (g > target) { g -= step; if (g < target) g = target; }
+        for (int c = 0; c < E.devOut; c++) out[k * E.devOut + c] *= g;
+      }
+      E.sysGain = g;
+    }
+  }
   if (n <= 0) return;
   double t1 = now_s(), budget = n / E.rate;
   uint32_t load = (uint32_t)((t1 - t0) / budget * 1000.0);
@@ -300,6 +313,7 @@ static cJSON *status_obj(void) {
   cJSON_AddStringToObject(o, "version", VERSION);
   cJSON_AddNumberToObject(o, "simInputs", E.simIn);
   cJSON_AddNumberToObject(o, "monitor", E.monitorDb);
+  cJSON_AddBoolToObject(o, "sysMute", atomic_load(&E.sysMute));
   return o;
 }
 
@@ -383,6 +397,10 @@ static void handle(char *line) {
     double lv = cJSON_GetNumberValue(cJSON_GetObjectItem(req, "level"));
     if (ch >= 1 && ch <= E.simIn && type >= 0 && type < SIM_COUNT) { sim_reset(&E.sim[ch - 1], type, lv == lv ? (float)lv : -18.0f); reply(req, 1, NULL); }
     else reply(req, 0, "bad siminput");
+  } else if (!strcmp(cmd, "sysmute")) {
+    cJSON *v = cJSON_GetObjectItem(req, "on");
+    atomic_store(&E.sysMute, cJSON_IsTrue(v) || (cJSON_IsNumber(v) && v->valuedouble != 0));
+    reply(req, 1, NULL);
   } else if (!strcmp(cmd, "monitor")) {
     double g = cJSON_GetNumberValue(cJSON_GetObjectItem(req, "gain"));
     if (g == g) E.monitorDb = (float)(g < -100 ? -100 : g > 6 ? 6 : g);
