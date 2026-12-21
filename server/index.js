@@ -12,6 +12,8 @@ import { startQrcServer } from './qrc-server.js';
 import { makeLogger } from './util.js';
 import { AudioHost } from './audio-host.js';
 import { BlockRegistry } from './blocks/registry.js';
+import { validateProfile } from './blocks/profile.js';
+import { extractPdfText } from './blocks/pdftext.js';
 import { Emulator, DEFAULT_SOURCES, SOURCE_NAMES } from './emulator.js';
 import { advertise, localHostName, ipv4Addresses } from './discovery.js';
 import { buildCh5z, buildBootstrapCh5z, sendToPanel, newToken } from './crestron.js';
@@ -134,6 +136,9 @@ async function handle(req, res) {
 function readText(req) {
   return new Promise((resolve, reject) => { let s = ''; req.setEncoding('utf8'); req.on('data', d => { s += d; if (s.length > 3_000_000) req.destroy(); }); req.on('end', () => resolve(s)); req.on('error', reject); });
 }
+function readRaw(req, limit = 25_000_000) {
+  return new Promise((resolve, reject) => { const chunks = []; let n = 0; req.on('data', d => { n += d.length; if (n > limit) { req.destroy(); reject(new Error('too large')); } else chunks.push(d); }); req.on('end', () => resolve(Buffer.concat(chunks))); req.on('error', reject); });
+}
 // After a block is imported: tell designers, and redeploy if the running design uses it.
 async function afterImport(r) {
   if (!r.ok) return r;
@@ -201,6 +206,34 @@ async function api(req, res, p, url) {
   if (p === '/api/blocks/import' && m === 'POST') {
     const text = await readText(req);
     return sendJson(res, 200, await afterImport(await blocks.importText(url.searchParams.get('name') || '', text)));
+  }
+  // Dry run for the Block Builder: check a profile without installing it.
+  if (p === '/api/blocks/validate' && m === 'POST') {
+    const text = await readText(req);
+    let profile;
+    try { profile = JSON.parse(text); } catch (e) { return sendJson(res, 200, { ok: false, errors: [`Not valid JSON: ${e.message}`] }); }
+    const errors = validateProfile(profile);
+    return sendJson(res, 200, { ok: errors.length === 0, errors });
+  }
+  // Manual upload for the Block Builder: store the PDF and return best-effort extracted text.
+  if (p === '/api/blocks/manual' && m === 'POST') {
+    let raw; try { raw = await readRaw(req); } catch { return sendJson(res, 413, { ok: false, errors: ['That file is too big (25 MB max).'] }); }
+    if (!raw.length) return sendJson(res, 200, { ok: false, errors: ['The upload was empty.'] });
+    const manualsDir = path.join(DATA, 'blocks', 'manuals');
+    fs.mkdirSync(manualsDir, { recursive: true });
+    const safe = path.basename(String(url.searchParams.get('name') || 'manual.pdf')).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '').slice(-80) || 'manual.pdf';
+    const stored = `${Date.now().toString(36)}-${safe.replace(/\.pdf$/i, '')}.pdf`;
+    fs.writeFileSync(path.join(manualsDir, stored), raw);
+    let extracted = { text: '', pages: 0, chars: 0, looksPdf: false };
+    try { extracted = extractPdfText(raw); } catch (e) { log('pdf extract failed', e.message); }
+    return sendJson(res, 200, { ok: true, file: stored, name: safe, bytes: raw.length, pages: extracted.pages, chars: extracted.chars, looksPdf: extracted.looksPdf, text: extracted.text });
+  }
+  const manualMatch = /^\/api\/blocks\/manuals\/([A-Za-z0-9._-]+\.pdf)$/.exec(p);
+  if (manualMatch && m === 'GET') {
+    const f = path.join(DATA, 'blocks', 'manuals', path.basename(manualMatch[1]));
+    if (!fs.existsSync(f)) return sendJson(res, 404, { error: 'No such manual' });
+    res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${path.basename(f)}"` });
+    return res.end(fs.readFileSync(f));
   }
   let bm;
   if ((bm = /^\/api\/blocks\/examples\/([^/]+)\/install$/.exec(p)) && m === 'POST') {

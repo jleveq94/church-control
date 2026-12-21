@@ -7,7 +7,10 @@ import { prontoToGc } from '../server/drivers/globalcache.js';
 import * as snapshotDriver from '../server/drivers/snapshot.js';
 import net from 'node:net';
 import dgram from 'node:dgram';
+import zlib from 'node:zlib';
 import fs from 'node:fs';
+import { extractPdfText } from '../server/blocks/pdftext.js';
+import { blankDraft, draftToProfile, draftToJson } from '../web/designer/block-gen.js';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -622,6 +625,52 @@ ok(del.status === 409, 'a block in use can\'t be removed');
 ok(fs.existsSync(path.join(DATA, 'blocks', 'snapav-wattbox-ip.ccblock')) && fs.existsSync(path.join(DATA, 'blocks', '.previous', 'snapav-wattbox-ip@1.0.0.ccblock')), 'blocks are stored in data/blocks (previous version kept)');
 await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(design) });
 wb.close(); ex.close(); sh.close(); pj.close();
+
+console.log('Block Builder (in-app wizard)');
+// A tiny valid PDF carrying a known command, with its content stream FlateDecode-compressed.
+function makePdf(content, { flate = true } = {}) {
+  const raw = Buffer.from(content, 'latin1');
+  const bytes = flate ? zlib.deflateSync(raw) : raw;
+  const dict = `<< /Length ${bytes.length}${flate ? ' /Filter /FlateDecode' : ''} >>`;
+  return Buffer.concat([
+    Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n4 0 obj ' + dict + '\nstream\n', 'latin1'),
+    bytes, Buffer.from('\nendstream endobj\n', 'latin1')]);
+}
+const pdfBytes = makePdf('BT /F1 12 Tf 72 720 Td (Power on command: PWR ON) Tj 0 -16 Td (Power off command: PWR OFF) Tj ET');
+const extracted = extractPdfText(pdfBytes);
+ok(extracted.text.includes('PWR ON') && extracted.text.includes('PWR OFF') && extracted.pages === 1, `pdf text extractor reads commands out of a compressed PDF (${extracted.chars} chars)`);
+ok(extractPdfText(makePdf('BT (Uncompressed INP1) Tj ET', { flate: false })).text.includes('INP1'), 'pdf text extractor also handles an uncompressed content stream');
+
+// The builder's draft -> profile generator should pass validation and import like a real file.
+const bbDraft = blankDraft();
+bbDraft.name = 'Power Strip'; bbDraft.manufacturer = 'Acme'; bbDraft.category = 'Power';
+bbDraft.connection = { ...bbDraft.connection, type: 'tcp', port: 4000, delimiter: 'cr' };
+bbDraft.manualUrls = ['https://example.com/acme.pdf'];
+bbDraft.controls = [{ _id: 'a', name: 'power', type: 'bool', label: 'Power', mode: 'rw', send: 'PWR {value|ON:OFF}\\r', onText: 'On', offText: 'Off', choices: '', repeat: false, repeatVar: 'n', repeatFrom: '1', repeatTo: '8' }];
+bbDraft.feedback = [{ _id: 'f', match: '^PWR=(\\d)$', control: 'power', value: '$1' }];
+const bbProfile = draftToProfile(bbDraft);
+ok(bbProfile.id === 'acme-power-strip' && bbProfile.notes.includes('example.com/acme.pdf'), 'generator derives the id and keeps the manual link in notes');
+const vr = await fetch(`${base}/api/blocks/validate`, { method: 'POST', body: draftToJson(bbDraft) }).then(r => r.json());
+ok(vr.ok && vr.errors.length === 0, 'the validate endpoint accepts the generated block');
+const vbad = await fetch(`${base}/api/blocks/validate`, { method: 'POST', body: JSON.stringify({ format: 'church-control-block', formatVersion: 1, name: 'x' }) }).then(r => r.json());
+ok(!vbad.ok && vbad.errors.length, 'the validate endpoint reports problems without installing');
+const bbImp = await imp('acme-power-strip.ccblock', draftToJson(bbDraft));
+ok(bbImp.ok && bbImp.type === 'block:acme-power-strip', 'the built block imports');
+const dev = await fakeDevice(4000);
+const bbd = structuredClone(design);
+bbd.components.push({ id: 'Strip', type: 'block:acme-power-strip', access: 'external', config: { host: '127.0.0.1', port: 4000 } });
+const bbdr = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(bbd) }).then(r => r.json());
+ok(bbdr.ok, 'a design using the built block deploys');
+wsSend({ t: 'set', addr: 'Strip.power', value: true });
+ok(await waitFor(() => dev.received.includes('PWR ON'), 4000), 'built block: power on sends PWR ON');
+ok(await waitFor(() => val('Strip.power') === true, 4000), 'built block: the PWR=1 reply updates the control (feedback rule)');
+// manual upload endpoint stores the PDF and returns extracted text
+const man = await fetch(`${base}/api/blocks/manual?name=acme-manual.pdf`, { method: 'POST', body: pdfBytes }).then(r => r.json());
+ok(man.ok && man.text.includes('PWR ON') && /\.pdf$/.test(man.file), 'manual upload stores the PDF and returns extracted text');
+ok((await fetch(`${base}/api/blocks/manuals/${man.file}`)).headers.get('content-type') === 'application/pdf', 'the stored manual can be fetched back');
+await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(design) });
+dev.close();
+await fetch(`${base}/api/blocks/acme-power-strip`, { method: 'DELETE' });
 
 console.log('Obsidian NETRON EN4 lighting block (sACN)');
 const enImp = await imp('obsidian-netron-en4.ccblock.js', fs.readFileSync(path.join(ROOT, 'blocks/examples/obsidian-netron-en4.ccblock.js'), 'utf8'));

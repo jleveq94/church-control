@@ -14,6 +14,8 @@ There are two kinds:
 **Sharing:** **Blocks → Export** gives you the file back.
 **Where files live:** `data/blocks/` on the Mac mini.
 
+**Building one in the app (no file editing):** open **Blocks → Build a block**. The wizard walks you through the device's name, how to reach it (TCP/telnet, UDP or HTTP), its controls, and optionally how to read its replies, then writes and installs a `.ccblock` for you. You can paste links to the control guide and upload the manual as a PDF — the app pulls the text out (best effort) and shows it beside the control editor so you can copy command strings across. It generates profiles only; for protocols that need code, ask Claude or write a `.ccblock.js` by hand.
+
 **Asking Claude for a block:** say *"make a Church Control block for <product>"* and attach or link the product's control protocol document (the "API", "integration protocol", "RS-232 / IP control" or "SIS" document). You'll get a `.ccblock` file (or `.ccblock.js` if the protocol needs code) to import.
 
 ---
