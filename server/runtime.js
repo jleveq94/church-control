@@ -13,10 +13,11 @@ import { attachCoreStatus, CORE_ID } from './core-status.js';
 import { DSP_DRIVERS } from './drivers/dsp.js';
 import { holdDriver } from './emulator.js';
 import * as globalcache from './drivers/globalcache.js';
+import * as sacn from './drivers/sacn.js';
 import { dspPins, dspGraphBlock, engineValue } from '../web/shared/dsp-schema.js';
 import { syncFlags, flagReport } from '../web/shared/flags.js';
 
-export const DRIVERS = { custom, 'tcp-device': tcp, globalcache, 'snapshot-bank': snapshot, logic, ...DSP_DRIVERS, 'qsys-core': qsys };
+export const DRIVERS = { custom, 'tcp-device': tcp, globalcache, 'snapshot-bank': snapshot, logic, sacn, ...DSP_DRIVERS, 'qsys-core': qsys };
 const PERSIST = new Set(['custom', 'logic', 'snapshot-bank']);
 const isPersist = t => PERSIST.has(t) || String(t).startsWith('dsp-');
 const isDsp = t => String(t).startsWith('dsp-');

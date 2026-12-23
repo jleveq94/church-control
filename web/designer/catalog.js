@@ -9,6 +9,7 @@ export const CAT = {
   logic: { color: '#a15c07', label: 'Logic' },
   snapshot: { color: '#16833f', label: 'Snapshots' },
   device: { color: '#c4320a', label: 'Device' },
+  lighting: { color: '#d4a017', label: 'Lighting (sACN)' },
   station: { color: '#475467', label: 'Panel station' },
   core: { color: '#1b1f27', label: 'Core' },
   imported: { color: '#0b6e99', label: 'Imported block' },
@@ -48,12 +49,38 @@ export function logicPins(kind, cfg = {}) {
   return logicControls(kind, cfg).map(c => c.name);
 }
 
+// sACN block controls, known before deploy (must match server/drivers/sacn.js).
+export function sacnControls(cfg = {}) {
+  const send = cfg.direction === 'send';
+  const first = Math.max(1, Math.min(63999, Number(cfg.universe) || 1));
+  const nUni = Math.max(1, Math.min(8, Number(cfg.universes) || 1));
+  const nCh = Math.max(1, Math.min(512, Number(cfg.channels) || 24));
+  const raw = !!cfg.raw, multi = nUni > 1, max = raw ? 255 : 100, units = raw ? '' : '%';
+  const out = [];
+  for (let u = first; u < first + nUni; u++) for (let c = 1; c <= nCh; c++)
+    out.push({ name: multi ? `ch.${u}.${c}` : `ch.${c}`, label: multi ? `U${u} ch ${c}` : `Channel ${c}`, type: 'float', mode: send ? 'rw' : 'r', min: 0, max, units });
+  out.push({ name: 'active', label: send ? 'Sending' : 'Receiving', type: 'bool', mode: 'r' });
+  if (send) out.push({ name: 'master', label: 'Master', type: 'float', mode: 'rw', min: 0, max: 100, units: '%' }, { name: 'blackout', label: 'Blackout', type: 'bool', mode: 'rw' });
+  else out.push({ name: 'source', label: 'sACN source', type: 'string', mode: 'r' }, { name: 'priority', label: 'Source priority', type: 'int', mode: 'r', min: 0, max: 200 });
+  return out;
+}
+// Default pins on the schematic: the first few channels plus the useful status/master controls.
+export function sacnPins(cfg = {}) {
+  const send = cfg.direction === 'send';
+  const first = Math.max(1, Math.min(63999, Number(cfg.universe) || 1));
+  const multi = (Number(cfg.universes) || 1) > 1;
+  const nCh = Math.min(8, Math.max(1, Number(cfg.channels) || 24));
+  const chans = Array.from({ length: nCh }, (_, i) => multi ? `ch.${first}.${i + 1}` : `ch.${i + 1}`);
+  return send ? [...chans, 'master', 'blackout', 'active'] : [...chans, 'active', 'source'];
+}
+
 export function catOf(type) {
   if (type === 'dsp-input' || type === 'dsp-output') return 'dante';
   if (type.startsWith('dsp-')) return 'audio';
   if (type === 'custom') return 'control';
   if (type === 'logic') return 'logic';
   if (type === 'snapshot-bank') return 'snapshot';
+  if (type === 'sacn') return 'lighting';
   if (type === 'station') return 'station';
   if (type === 'core') return 'core';
   if (type.startsWith('block:')) return 'imported';
@@ -86,6 +113,7 @@ export function controlsOf(design, live, id) {
     return out;
   }
   if (comp.type === 'logic') return logicControls(cfg.kind || 'flipflop', cfg);
+  if (comp.type === 'sacn') return sacnControls(cfg);
   if (comp.type === 'snapshot-bank') {
     const out = [];
     for (let i = 1; i <= (Number(cfg.count) || 8); i++) out.push({ name: `load.${i}`, label: `Load ${i}`, type: 'trigger', mode: 'rw' }, { name: `save.${i}`, label: `Save ${i}`, type: 'trigger', mode: 'rw' });

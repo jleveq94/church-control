@@ -35,6 +35,15 @@ const SIMS = {
     key: () => 'sacn',
     start: async () => { const f = await fakeSacnNode(); return { fake: f, conn: { host: '127.0.0.1', port: f.port, nicAddress: '' } }; },
   },
+  // The built-in sACN block: when sending, stream to a simulated node on this computer (never the real rig);
+  // when receiving, synthesise a gentle test chase so the designer shows live movement without a console.
+  sacn: {
+    key: c => `sacn:${c.config?.direction === 'send' ? 'send' : 'receive'}`,
+    start: async c => {
+      if (c.config?.direction === 'send') { const f = await fakeSacnNode(); return { fake: f, conn: { host: '127.0.0.1', port: f.port, nicAddress: '' } }; }
+      return { fake: { close() {} }, conn: { emulateReceive: true, nicAddress: '' } };
+    },
+  },
   'block:pjlink-projector': {
     key: c => `pj:${c.config?.password || ''}`,
     start: async c => { const f = await fakePjlink({ password: c.config?.password || '' }); return { fake: f, conn: { host: '127.0.0.1', port: f.port } }; },
