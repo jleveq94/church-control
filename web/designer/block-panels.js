@@ -76,11 +76,20 @@ function snapshotPanel(comp, ctx) {
   const last = h('div', { class: 'lcd' });
   B.watch('last', v => { last.textContent = Number(v) ? `Snapshot ${v}` : '—'; });
   const members = (cfg.members || []).filter(Boolean);
-  const holds = global
-    ? h('div', { class: 'kn-label', style: { textAlign: 'left' } }, 'Every read/write control in the design. Auto-saves the loaded snapshot a few seconds after anything changes, like Q-SYS.')
-    : members.length
-      ? h('div', { class: 'snap-chips' }, members.slice(0, 12).map(m => h('span', { class: 'snap-chip' }, m)), members.length > 12 ? h('span', { class: 'snap-chip' }, `+${members.length - 12} more`) : null)
-      : h('div', { class: 'warn-line' }, 'No controls in this bank yet: drag a control or a whole block onto this bank on the schematic, add them in its properties, or wire control pins into it.');
+  // When opened as a control panel on the schematic (ctx.onEnrol/onRemove provided), the "Holds"
+  // section becomes an editable list you can drag controls and whole blocks into. Elsewhere
+  // (e.g. a monitor) it stays a read-only chip summary.
+  const editable = !global && typeof ctx.onEnrol === 'function';
+  let holds;
+  if (global) {
+    holds = h('div', { class: 'kn-label', style: { textAlign: 'left' } }, 'Every read/write control in the design. Auto-saves the loaded snapshot a few seconds after anything changes, like Q-SYS.');
+  } else if (editable) {
+    holds = snapDropList(ctx, members);
+  } else if (members.length) {
+    holds = h('div', { class: 'snap-chips' }, members.slice(0, 12).map(m => h('span', { class: 'snap-chip' }, m)), members.length > 12 ? h('span', { class: 'snap-chip' }, `+${members.length - 12} more`) : null);
+  } else {
+    holds = h('div', { class: 'warn-line' }, 'No controls in this bank yet: drag a control or a whole block onto this bank on the schematic, add them in its properties, or wire control pins into it.');
+  }
   const modeNote = global ? '' : ({ 'write-protect': 'Write-protected: snapshots can be loaded but not saved.', scene: 'Scene mode: loading a snapshot first saves changes to the one that was loaded.' }[cfg.mode] || '');
 
   const side = h('div', { class: 'kcol snap-side' },
@@ -92,9 +101,46 @@ function snapshotPanel(comp, ctx) {
     h('div', { class: 'snap-wrap' }, grid, side),
     prevNext,
     modeNote ? h('div', { class: 'kn-label', style: { textAlign: 'left', marginTop: '8px' } }, modeNote) : null,
-    h('div', { class: 'kn-label', style: { textAlign: 'left', margin: '10px 0 4px' } }, 'Holds'), holds,
-    global ? null : h('div', { class: 'kn-label', style: { textAlign: 'left', marginTop: '6px', opacity: .7 } }, 'Tip: drag a control — or a whole block by its panel title — onto this bank on the schematic to add it.'))));
+    h('div', { class: 'kn-label', style: { textAlign: 'left', margin: '10px 0 4px' } }, global ? 'Holds' : 'Controls this bank saves & recalls'), holds,
+    global ? null : h('div', { class: 'kn-label', style: { textAlign: 'left', marginTop: '6px', opacity: .7 } },
+      editable
+        ? 'Tip: double-click a device to open its controls, then drag a control — or the whole block by its panel title — into the list above.'
+        : 'Tip: drag a control — or a whole block by its panel title — onto this bank on the schematic to add it.'))));
   return root;
+}
+
+// The editable "Holds" list shown in a snapshot bank's control panel. Drop a control
+// (application/x-cc-monitor) or a whole block (application/x-cc-block) to enrol it; ✕ removes one.
+// ctx.onEnrol(member) and ctx.onRemove(member) do the work (dedup, undo and redraw live upstream).
+function snapDropList(ctx, members) {
+  const wrap = h('div', { class: 'snap-drop' });
+  if (!members.length) {
+    wrap.append(h('div', { class: 'snap-drop-empty' },
+      h('div', { class: 'snap-drop-big' }, '⊕ Drag controls here'),
+      h('div', { class: 'snap-drop-sub' }, 'from any block — or a whole block by its panel title')));
+  } else {
+    const list = h('div', { class: 'snap-members' });
+    members.forEach(m => {
+      const whole = !String(m).includes('.');
+      list.append(h('div', { class: 'snap-member' },
+        h('code', { class: 'snap-member-name', title: m }, m),
+        whole ? h('span', { class: 'snap-member-tag' }, 'whole block') : null,
+        h('span', { style: { flex: 1 } }),
+        h('button', { class: 'snap-member-x', title: 'Remove from this bank', onclick: () => ctx.onRemove(m) }, '✕')));
+    });
+    wrap.append(list, h('div', { class: 'snap-drop-more' }, '＋ drag more controls or blocks here'));
+  }
+  const accepts = e => [...e.dataTransfer.types].some(t => t === 'application/x-cc-monitor' || t === 'application/x-cc-block');
+  wrap.addEventListener('dragover', e => { if (!accepts(e)) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy'; wrap.classList.add('drop-hot'); });
+  wrap.addEventListener('dragleave', e => { if (!wrap.contains(e.relatedTarget)) wrap.classList.remove('drop-hot'); });
+  wrap.addEventListener('drop', e => {
+    const blk = e.dataTransfer.getData('application/x-cc-block');
+    const mon = e.dataTransfer.getData('application/x-cc-monitor');
+    if (!blk && !mon) return;
+    e.preventDefault(); e.stopPropagation(); wrap.classList.remove('drop-hot');
+    try { ctx.onEnrol(blk ? JSON.parse(blk).id : JSON.parse(mon).bind); } catch (err) { console.error(err); }
+  });
+  return wrap;
 }
 
 // ---------- Logic ----------

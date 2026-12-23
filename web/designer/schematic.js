@@ -1470,6 +1470,16 @@ function enrolInBank(bankNode, member) {
   const n = comp.config.members.length;
   api.toast(`Added ${member}${member.includes('.') ? '' : ' (whole block)'} to ${bankNode.id} — ${n} item${n === 1 ? '' : 's'}.`);
 }
+function removeFromBank(bankNode, member) {
+  const comp = api.design.components.find(c => c.id === bankNode.id);
+  if (!comp || !Array.isArray(comp.config?.members)) return;
+  const i = comp.config.members.indexOf(member);
+  if (i < 0) return;
+  pushUndo();
+  comp.config.members.splice(i, 1);
+  api.markDirty(); draw(); drawProps(); drawFloats();
+  api.toast(`Removed ${member} from ${bankNode.id}.`);
+}
 
 // ---------- floating control panels (double-click a block) ----------
 function openFloat(id) {
@@ -1486,7 +1496,13 @@ function drawFloats() {
     const live = liveComp(id);
     let ed = null;
     if (!pos.list) {
-      try { ed = blockPanel(n, { values: api.values, send: api.send, live, controls: live ? null : controlsOf(api.design, api.live, id), dragOut: true }); }
+      const panelCtx = { values: api.values, send: api.send, live, controls: live ? null : controlsOf(api.design, api.live, id), dragOut: true };
+      // A snapshot bank's panel gets an editable, drop-target member list (except the Global bank).
+      if (n.type === 'snapshot-bank' && id !== 'Global') {
+        panelCtx.onEnrol = m => enrolInBank(n, m);
+        panelCtx.onRemove = m => removeFromBank(n, m);
+      }
+      try { ed = blockPanel(n, panelCtx); }
       catch (e) { console.error(e); ed = null; }
     }
     const body = h('div', { class: 'cc-float-body' }, ed || (live ? api.liveControls(id) : h('div', { class: 'pad muted' }, 'This block has no controls yet. Add some in its properties, or Save to Core & Run, then open it again.')));
