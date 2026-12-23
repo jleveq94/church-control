@@ -1,5 +1,9 @@
 // Imported blocks in the designer: the Blocks tab (import, update, export, remove, examples),
 // importing by drag-and-drop or file picker, and the setup fields for an imported block.
+// The tab has two modes: the imported-blocks list, and the Block Builder wizard.
+import { renderBuilder } from './block-builder.js';
+
+let blocksMode = 'imported';   // 'imported' | 'build'
 
 export async function importFiles(files, api) {
   const results = [];
@@ -34,7 +38,18 @@ export function dropTarget(el, api) {
   });
 }
 
-export async function renderBlocks(main, api) {
+export function renderBlocks(main, api) {
+  const { h } = api;
+  const subBtn = (key, label) => h('button', { class: `blocks-subbtn${blocksMode === key ? ' active' : ''}`, onclick: () => { blocksMode = key; api.render(); } }, label);
+  const body = h('div', { class: 'col fill', style: { overflow: 'hidden', display: 'flex', flexDirection: 'column' } });
+  main.append(h('div', { style: { flex: '1', minWidth: '0', display: 'flex', flexDirection: 'column', minHeight: '0' } },
+    h('div', { class: 'blocks-subnav' }, subBtn('imported', 'Imported blocks'), subBtn('build', 'Build a block')),
+    body));
+  if (blocksMode === 'build') renderBuilder(body, { ...api, backToImported: () => { blocksMode = 'imported'; api.render(); } });
+  else renderImported(body, api);
+}
+
+async function renderImported(main, api) {
   const { h } = api;
   const pad = h('div', { class: 'pad', style: { maxWidth: '1100px' } });
   main.append(h('div', { class: 'col fill', style: { overflow: 'auto' } }, pad));
@@ -43,11 +58,12 @@ export async function renderBlocks(main, api) {
     h('div', { class: 'muted', style: { marginBottom: '12px' } }, 'Add new products without updating the app. A block is one file describing a product: its connection, controls and replies. Import it here (or drop it on this page or the schematic library), then drag it into the schematic like any other component. Importing a newer version of a block replaces the old one and redeploys any design that uses it.'),
     h('div', { style: { display: 'flex', gap: '8px', marginBottom: '16px' } },
       h('button', { class: 'primary', onclick: () => pickAndImport(api) }, 'Import block file…'),
+      h('button', { class: 'ghost', onclick: () => { blocksMode = 'build'; api.render(); } }, 'Build a block…'),
       h('a', { class: 'ghost small', href: '/api/docs/blocks', target: '_blank', style: { alignSelf: 'center' } }, 'Block file format')));
   const data = await fetch('/api/blocks').then(r => r.json());
   // installed
   pad.append(h('h3', {}, `Imported blocks (${data.blocks.length})`));
-  if (!data.blocks.length) pad.append(h('div', { class: 'muted' }, 'None yet. Try one of the examples below.'));
+  if (!data.blocks.length) pad.append(h('div', { class: 'muted' }, 'None yet. Build one with the Block Builder, or try an example below.'));
   else {
     const used = id => api.design().components.filter(c => c.type === `block:${id}`).map(c => c.id);
     const t = h('table', { class: 't' }, h('tr', {}, h('th', {}, 'Product'), h('th', {}, 'Maker'), h('th', {}, 'Version'), h('th', {}, 'Type'), h('th', {}, 'Used by'), h('th', {})));
