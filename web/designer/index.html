@@ -264,8 +264,14 @@
   .pg-btn:hover { border-color: #98a2b3; }
   .pg-color { width: 34px; height: 22px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: none; }
   .pg-pins { padding: 6px 12px 10px; }
-  .pg-desc { flex: none; border-top: 1px solid var(--line); background: #f9fafb; padding: 8px 12px; min-height: 64px; max-height: 140px; overflow: auto; }
-  .pg-desc-title { font-weight: 700; font-size: 12.5px; margin-bottom: 3px; } .pg-desc-text { color: #475467; font-size: 12px; line-height: 1.45; }
+  .pg-desc { flex: none; border-top: 1px solid var(--line); background: #f9fafb; max-height: 132px; overflow: auto; }
+  .pg-desc-head { display: flex; align-items: center; gap: 6px; padding: 6px 12px; cursor: pointer; position: sticky; top: 0; background: #f9fafb; user-select: none; }
+  .pg-desc-head:hover { background: #eef1f5; }
+  .pg-desc-title { font-weight: 700; font-size: 12.5px; }
+  .pg-desc-text { color: #475467; font-size: 12px; line-height: 1.45; padding: 0 12px 8px; }
+  .pg-desc.collapsed { max-height: none; }
+  .pg-desc.collapsed .pg-desc-text { display: none; }
+  .pg-desc.collapsed .pg-caret { transform: rotate(-90deg); }
   .pg-modal-bg { position: fixed; inset: 0; background: rgba(16,24,40,.35); z-index: 80; display: flex; align-items: flex-start; justify-content: center; padding-top: 6vh; }
   .pg-modal { background: #fff; border-radius: 10px; width: min(900px, 94vw); max-height: 84vh; display: flex; flex-direction: column; box-shadow: 0 20px 50px rgba(16,24,40,.3); }
   .pg-modal-head { display: flex; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
