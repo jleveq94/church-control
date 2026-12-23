@@ -4,7 +4,7 @@
 // Audio pins (round) carry audio between audio blocks. Control pins (square) tie controls together:
 // a wire from a control's output (right side) to another control's input (left side) is a control wire.
 import { DSP_KINDS, dspPins, dspConfig } from '/shared/dsp-schema.js';
-import { blockPanel, widget as controlWidget } from './block-panels.js';
+import { blockPanel, widget as controlWidget, snapReadout } from './block-panels.js';
 import { Binder } from './dsp-editors.js';
 import { renderProperties, dialog } from './properties.js';
 import { CAT, LOGIC_LABELS, catOf, controlsOf, logicPins, prettyName, typeWord } from './catalog.js';
@@ -20,6 +20,7 @@ const undo = [], redo = [];
 const floats = new Map();     // open control panels: id -> {x,y}
 let monLayer = null;          // HTML overlay for control readouts (monitors), transformed with the view
 let selMon = null;            // selected monitor id
+let selShape = null;          // selected label-box shape id
 let wrapEl = null, svgEl = null, vpEl = null, propsEl = null, libSearch = '';
 let nodesById = new Map(), wireEls = [];
 let everyNode = new Map();    // every block on every page (nodesById holds only the current page)
@@ -385,7 +386,7 @@ function pinPos(n, kind, side, i) {
 
 function snapshotState() {
   const d = api.design;
-  return JSON.stringify({ components: d.components, stations: d.stations, audioWires: d.audioWires, wires: d.wires, coreUi: d.coreUi, globalUi: d.globalUi, globalSnapshots: d.globalSnapshots, monitors: d.monitors, panels: d.panels, schematicPages: d.schematicPages });
+  return JSON.stringify({ components: d.components, stations: d.stations, audioWires: d.audioWires, wires: d.wires, coreUi: d.coreUi, globalUi: d.globalUi, globalSnapshots: d.globalSnapshots, monitors: d.monitors, shapes: d.shapes, panels: d.panels, schematicPages: d.schematicPages });
 }
 function pushUndo() { undo.push(snapshotState()); if (undo.length > 80) undo.shift(); redo.length = 0; }
 function restore(json) {
@@ -729,6 +730,9 @@ function draw() {
   if (selFlag && !flagRep.has(`${selFlag.id}|${selFlag.fkey}`)) selFlag = null;
   vpEl.innerHTML = '';
   vpEl.append(el('rect', { x: -50000, y: -50000, width: 100000, height: 100000, fill: 'url(#cc-grid)', 'data-bg': '1' }));
+  const shapesG = el('g', { class: 'shapes-layer' });
+  drawShapes(shapesG);
+  vpEl.append(shapesG);
   const wiresG = el('g', { class: 'wires' });
   wireEls = [];
   const all = [...api.design.audioWires.map(ref => ({ kind: 'audio', ref })), ...api.design.wires.map(ref => ({ kind: 'ctrl', ref }))];
@@ -831,6 +835,7 @@ function onDown(e) {
   const p = toWorld(e);
   closeFlagEditor();
   clearMonSel();
+  clearShapeSel();
   if (flag) {
     const [id, ...fk] = flag.dataset.flag.split('|'), fkey = fk.join('|');
     // second click on the same flag: go to the other end (the DOM isn't rebuilt between clicks,
@@ -1073,6 +1078,7 @@ function onKey(e) {
   }
   if (e.key === 'Delete' || e.key === 'Backspace') {
     e.preventDefault();
+    if (selShape) { removeShape(selShape); return; }
     if (selMon) { removeMonitor(selMon); return; }
     if (selWire) {
       pushUndo();
@@ -1100,7 +1106,7 @@ function onKey(e) {
     const step = e.shiftKey ? SNAP * 4 : SNAP, dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0, dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
     for (const id of sel) { const n = nodesById.get(id); if (n) { n.obj.ui.x += dx; n.obj.ui.y += dy; } }
     api.markDirty(); draw();
-  } else if (e.key === 'Escape') { sel.clear(); selWire = null; clearMonSel(); draw(); drawProps(); }
+  } else if (e.key === 'Escape') { sel.clear(); selWire = null; clearMonSel(); clearShapeSel(); draw(); drawProps(); }
 }
 document.addEventListener('keydown', e => api && onKey(e));
 document.addEventListener('keyup', e => api && e.code === 'Space' && onKey(e));
@@ -1227,6 +1233,7 @@ function drawProps() {
     pad.append(h('button', { class: 'ghost small danger', style: { marginTop: '12px' }, onclick: () => onKey({ type: 'keydown', key: 'Delete', preventDefault() {}, target: document.body }) }, 'Delete wire'));
     return;
   }
+  if (selShape) { drawShapeProps(pad); return; }
   if (selFlag || selPins.length) { drawFlagProps(pad); return; }
   if (!sel.size) {
     pad.append(h('h2', {}, 'Schematic'),
@@ -1236,7 +1243,8 @@ function drawProps() {
         ['Wire', 'drag pin → pin (it snaps to the nearest pin)'], ['Wire to the next free input', 'drop the wire anywhere on a block'], ['Wire every channel', 'hold Shift as you let go'],
         ['Insert into a wire', 'drop a library block on an audio wire'], ['Wire controls', '+ control pins on a block, then drag ■ → ■'], ['More actions', 'right-click a block, wire or the canvas'],
         ['Pan', 'scroll, or hold Space and drag'], ['Zoom', '⌘/Ctrl + scroll, or pinch'], ['Select several', 'drag a box, or Shift-click'],
-        ['Control panel', 'double-click a block'], ['Live readout on the canvas', 'drag a control out of a block\'s control panel onto the schematic'], ['Add to a snapshot', 'drag a control (or a whole block, by its panel title) onto a snapshot bank'],
+        ['Control panel', 'double-click a block'], ['Live readout on the canvas', 'drag a control — or a snapshot Load/Save button — out of a control panel onto the schematic'], ['Add to a snapshot', 'drag a control (or a whole block, by its panel title) onto a snapshot bank, or into its panel list'],
+        ['Label box', 'click "▭ Label box" to group gear under a coloured, labelled box; double-click it to rename'],
         ['Copy / paste / duplicate', '⌘C · ⌘V · ⌘D'], ['Undo / redo', '⌘Z · ⇧⌘Z'], ['Delete', 'Delete key'], ['Fit to screen', 'F'], ['Nudge', 'arrow keys'], ['Trace a signal', 'T, then select a wire, pin or block'],
       ].map(([a, b]) => h('tr', {}, h('td', {}, a), h('td', { class: 'muted' }, b)))),
       h('h3', {}, 'Pins'),
@@ -1370,6 +1378,103 @@ function drawGlobalProps(pad) {
     h('button', { class: 'ghost small', style: { marginTop: '12px' }, onclick: () => openFloat('Global') }, 'Open control panel'));
 }
 
+// ---------- shapes: coloured label boxes to group and annotate the schematic (like Q-SYS graphics) ----------
+// design.shapes = [{ id, x, y, w, h, fill, text, textColor, page }]. Drawn in the SVG behind the wires
+// and blocks, so you can group gear under a labelled, coloured box. Move it, drag the corner to resize,
+// double-click to rename, recolour it in Properties. Sits on one page, like a block.
+const SHAPE_FILLS = ['#1f6feb', '#238636', '#8957e5', '#bb8009', '#cf222e', '#0f6b6b', '#d2691e', '#57606a'];
+function shapeList() { const d = api.design; return Array.isArray(d.shapes) ? d.shapes : (d.shapes = []); }
+function shapePage(s) { const ps = pages(), id = s?.page; return ps.some(p => p.id === id) ? id : ps[0].id; }
+function shapeUniqueId() { let id; do { id = 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); } while (shapeList().some(s => s.id === id)); return id; }
+function shapeTextColor(s) { return s.textColor === 'light' ? '#eef2f6' : s.textColor === 'dark' ? '#10151b' : '#f4f7fa'; }
+function addShape(world) {
+  pushUndo();
+  const id = shapeUniqueId(), w = 260, hh = 160;
+  const p = world || { x: (-view.x + (svgEl?.clientWidth || 800) / 2) / view.z - w / 2, y: (-view.y + (svgEl?.clientHeight || 600) / 2) / view.z - hh / 2 };
+  shapeList().push({ id, x: snap(p.x), y: snap(p.y), w, h: hh, fill: SHAPE_FILLS[0], text: 'Label', textColor: 'auto', page: curPage() });
+  selectShape(id); api.markDirty(); draw(); drawProps();
+  api.toast('Added a label box. Drag to move, drag the corner to resize, double-click to rename; colour it in Properties.');
+}
+function removeShape(id) {
+  const list = shapeList(), i = list.findIndex(s => s.id === id);
+  if (i < 0) return;
+  pushUndo(); list.splice(i, 1);
+  if (selShape === id) selShape = null;
+  api.markDirty(); draw(); drawProps();
+}
+function clearShapeSel() {
+  if (selShape == null) return;
+  const g = vpEl?.querySelector(`.shape[data-shape="${selShape}"]`);
+  if (g) { g.classList.remove('sel'); g.querySelector('.shape-handle')?.remove(); g.querySelector('.shape-rect')?.setAttribute('stroke-width', '1.5'); }
+  selShape = null;
+}
+function selectShape(id) { selShape = id; sel.clear(); selWire = null; selPins = []; selFlag = null; clearMonSel(); }
+function drawShapes(group) {
+  const pg = curPage();
+  for (const s of shapeList()) {
+    if (!s || shapePage(s) !== pg) continue;
+    const isSel = selShape === s.id, w = Math.max(40, s.w || 60), hh = Math.max(28, s.h || 40);
+    const g = el('g', { class: `shape${isSel ? ' sel' : ''}`, 'data-shape': s.id, transform: `translate(${s.x || 0},${s.y || 0})` });
+    const rect = el('rect', { class: 'shape-rect', x: 0, y: 0, width: w, height: hh, rx: 10, fill: s.fill || SHAPE_FILLS[0], 'fill-opacity': 0.14, stroke: s.fill || SHAPE_FILLS[0], 'stroke-width': isSel ? 2.5 : 1.5 });
+    const label = el('text', { class: 'shape-label', x: 12, y: 23, fill: shapeTextColor(s) }, s.text || '');
+    g.append(rect, label);
+    rect.addEventListener('pointerdown', e => startShapeMove(e, s, g));
+    label.addEventListener('pointerdown', e => startShapeMove(e, s, g));
+    g.addEventListener('dblclick', e => { e.stopPropagation(); editShapeLabel(s, g, label); });
+    if (isSel) {
+      const handle = el('rect', { class: 'shape-handle', x: w - 9, y: hh - 9, width: 15, height: 15, rx: 3 });
+      handle.addEventListener('pointerdown', e => startShapeResize(e, s, g, rect));
+      g.append(handle);
+    }
+    group.append(g);
+  }
+}
+function startShapeMove(e, s, g) {
+  if (e.button != null && e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  const before = snapshotState(), was = selShape;
+  const sx = e.clientX, sy = e.clientY, x0 = s.x || 0, y0 = s.y || 0; let moved = false;
+  const mv = ev => { if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 2) moved = true; s.x = snap(x0 + (ev.clientX - sx) / view.z); s.y = snap(y0 + (ev.clientY - sy) / view.z); g.setAttribute('transform', `translate(${s.x},${s.y})`); };
+  const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); selectShape(s.id); if (moved) { undo.push(before); redo.length = 0; api.markDirty(); } if (moved || was !== s.id) { draw(); drawProps(); } };
+  addEventListener('pointermove', mv); addEventListener('pointerup', up);
+}
+function startShapeResize(e, s, g, rect) {
+  e.preventDefault(); e.stopPropagation();
+  const before = snapshotState();
+  const sx = e.clientX, sy = e.clientY, w0 = s.w || 60, h0 = s.h || 40; let moved = false;
+  const mv = ev => { moved = true; s.w = Math.max(60, snap(w0 + (ev.clientX - sx) / view.z)); s.h = Math.max(40, snap(h0 + (ev.clientY - sy) / view.z)); rect.setAttribute('width', s.w); rect.setAttribute('height', s.h); const hnd = g.querySelector('.shape-handle'); if (hnd) { hnd.setAttribute('x', s.w - 9); hnd.setAttribute('y', s.h - 9); } };
+  const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); if (moved) { undo.push(before); redo.length = 0; api.markDirty(); draw(); drawProps(); } };
+  addEventListener('pointermove', mv); addEventListener('pointerup', up);
+}
+function editShapeLabel(s, g, labelEl) {
+  if (g.querySelector('foreignObject')) return;
+  selectShape(s.id);
+  const fo = el('foreignObject', { x: 6, y: 4, width: Math.max(80, (s.w || 60) - 12), height: 30 });
+  const inp = document.createElement('input');
+  inp.className = 'shape-edit'; inp.value = s.text || '';
+  fo.append(inp); labelEl.style.display = 'none'; g.append(fo);
+  setTimeout(() => { inp.focus(); inp.select(); }, 0);
+  let done = false;
+  const commit = keep => { if (done) return; done = true; if (keep) { const v = inp.value; if (v !== s.text) { pushUndo(); s.text = v; api.markDirty(); } } draw(); drawProps(); };
+  inp.addEventListener('keydown', ev => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.preventDefault(); commit(true); } else if (ev.key === 'Escape') { ev.preventDefault(); commit(false); } });
+  inp.addEventListener('blur', () => commit(true));
+}
+function drawShapeProps(pad) {
+  const { h } = api;
+  const s = shapeList().find(x => x.id === selShape);
+  if (!s) { selShape = null; return; }
+  const liveLabel = () => { const t = vpEl?.querySelector(`.shape[data-shape="${s.id}"] .shape-label`); if (t) t.textContent = s.text || ''; };
+  pad.append(h('h2', {}, 'Label box'),
+    h('div', { class: 'muted', style: { marginBottom: '8px', fontSize: '13px' } }, 'A coloured box to group and label gear. It sits behind the blocks. Drag to move, drag its corner to resize, double-click it to rename.'));
+  pad.append(api.field('Label', api.text(s, 'text', { placeholder: 'e.g. Sanctuary rack', after: liveLabel }), 'Shown at the top of the box.'));
+  const swatches = h('div', { class: 'shape-swatches' },
+    SHAPE_FILLS.map(c => h('button', { class: `shape-swatch${(s.fill || '').toLowerCase() === c ? ' on' : ''}`, style: { background: c }, title: c, onclick: () => { pushUndo(); s.fill = c; api.markDirty(); draw(); drawProps(); } })));
+  pad.append(api.field('Colour', swatches, 'Pick a preset, or choose a custom colour below.'));
+  pad.append(api.field('Custom colour', api.color(s, 'fill', SHAPE_FILLS[0], () => { draw(); }), 'Fills faintly; the outline and label use this colour.'));
+  pad.append(api.field('Text colour', api.select(s, 'textColor', [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], () => draw()), 'Auto reads well on the faint fill.'));
+  pad.append(h('button', { class: 'ghost small danger', style: { marginTop: '12px' }, onclick: () => removeShape(s.id) }, 'Delete label box'));
+}
+
 // ---------- monitors: a live, operable readout of one control, dropped onto the schematic ----------
 // design.monitors = [{ id, bind: 'CompId.control', label, ui: { x, y, page } }]. Dragged out of a
 // block's control panel (see makeDraggable in block-panels.js). Rendered as HTML cards in monLayer,
@@ -1380,12 +1485,12 @@ function monUniqueId() { let id; do { id = 'm' + Date.now().toString(36) + Math.
 function monSpec(meta) {
   return { ...meta, def: meta.value ?? meta.def ?? (meta.type === 'bool' ? false : (meta.type === 'float' || meta.type === 'int') ? (meta.min ?? 0) : ''), decimals: meta.decimals ?? (meta.type === 'int' ? 0 : 1) };
 }
-function addMonitorAt(bind, label, p) {
+function addMonitorAt(bind, label, p, kind) {
   pushUndo();
   const id = monUniqueId();
-  monList().push({ id, bind, label, ui: { x: snap(p.x), y: snap(p.y), page: curPage() } });
+  monList().push({ id, bind, label, kind: kind || undefined, ui: { x: snap(p.x), y: snap(p.y), page: curPage() } });
   selMon = id; api.markDirty(); drawMonitors();
-  api.toast(`Added a readout of ${bind}. Drag its header to move it; ✕ or Delete removes it.`);
+  api.toast(`Added a readout of ${label || bind}. Drag its header to move it; ✕ or Delete removes it.`);
 }
 function removeMonitor(id) {
   const list = monList(), i = list.findIndex(m => m.id === id);
@@ -1404,7 +1509,8 @@ function drawMonitors() {
     if (!mo || !mo.bind || monPage(mo) !== pg) continue;
     const [compId, ...rest] = String(mo.bind).split('.');
     const name = rest.join('.');
-    const meta = controlMeta(compId, name);
+    const isSnap = typeof mo.kind === 'string' && mo.kind.startsWith('snap-');
+    const meta = isSnap ? null : controlMeta(compId, name);
     const label = mo.label || (meta ? (meta.label && meta.label !== name ? meta.label : prettyName(name)) : prettyName(name));
     const card = h('div', { class: `schem-mon${selMon === mo.id ? ' sel' : ''}`, 'data-mon': mo.id, style: { left: `${mo.ui?.x || 0}px`, top: `${mo.ui?.y || 0}px` } });
     const head = h('div', { class: 'schem-mon-head' },
@@ -1413,7 +1519,11 @@ function drawMonitors() {
       h('button', { class: 'schem-mon-x', title: 'Remove this readout', onclick: () => removeMonitor(mo.id) }, '\u2715'));
     const bodyEl = h('div', { class: 'schem-mon-body' });
     card.append(head, bodyEl);
-    if (!meta) bodyEl.append(h('div', { class: 'schem-mon-miss' }, liveComp(compId) || compId === 'Core' || compId === 'Global' ? 'This control is gone.' : `${compId}: Save to Core & Run to show this.`));
+    const bankGone = isSnap && !everyNode.has(compId);
+    if (isSnap && !bankGone) {
+      try { bodyEl.append(snapReadout({ values: api.values, send: api.send }, mo.bind, mo.kind, label)); }
+      catch (e) { console.error(e); bodyEl.append(h('div', { class: 'schem-mon-miss' }, 'Could not show this button.')); }
+    } else if (!meta) bodyEl.append(h('div', { class: 'schem-mon-miss' }, bankGone || liveComp(compId) || compId === 'Core' || compId === 'Global' ? 'This control is gone.' : `${compId}: Save to Core & Run to show this.`));
     else {
       try {
         const specs = new Map([[name, monSpec(meta)]]);
@@ -1528,7 +1638,7 @@ function drawFloats() {
 export function renderSchematic(main, theApi) {
   api = theApi;
   const { h } = api;
-  api.design.audioWires ||= []; api.design.wires ||= []; api.design.stations ||= [];
+  api.design.audioWires ||= []; api.design.wires ||= []; api.design.stations ||= []; api.design.shapes ||= [];
   // library
   const lib = h('div', { class: 'col left', style: { width: '250px' } });
   const libPad = h('div', { class: 'pad' });
@@ -1589,8 +1699,9 @@ export function renderSchematic(main, theApi) {
   svgEl.addEventListener('wheel', onWheel, { passive: false });
   svgEl.addEventListener('dblclick', e => {
     const t = document.elementFromPoint(e.clientX, e.clientY);
-    const node = t?.closest?.('[data-node]'), fl = t?.closest?.('[data-flag]');
+    const node = t?.closest?.('[data-node]'), fl = t?.closest?.('[data-flag]'), shp = t?.closest?.('[data-shape]');
     if (fl) return; // handled on the second pointerdown
+    if (shp) { const s = shapeList().find(x => x.id === shp.dataset.shape); const g = shp, lbl = g.querySelector('.shape-label'); if (s && lbl) { e.preventDefault(); editShapeLabel(s, g, lbl); } return; }
     if (node && !t.closest('[data-pin]') && !t.closest('[data-addpins]')) openFloat(node.dataset.node);
     else if (!node && !t?.closest?.('[data-wire]')) quickAdd(e.clientX, e.clientY, toWorld(e));
   });
@@ -1631,8 +1742,9 @@ export function renderSchematic(main, theApi) {
         return;
       }
       try { const m = JSON.parse(mon);
-        if (bank) { enrolInBank(bank, m.bind); return; } // drop a control on a bank → enrol it
-        const p = toWorld(e); addMonitorAt(m.bind, m.label, { x: p.x - 72, y: p.y - 14 });
+        // Dropping a snapshot button (kind snap-*) on another bank shouldn't enrol it; it's a readout.
+        if (bank && !m.kind) { enrolInBank(bank, m.bind); return; } // drop a control on a bank → enrol it
+        const p = toWorld(e); addMonitorAt(m.bind, m.label, { x: p.x - 72, y: p.y - 14 }, m.kind);
       } catch (err) { console.error(err); }
       return;
     }
@@ -1656,6 +1768,7 @@ export function renderSchematic(main, theApi) {
     h('button', { class: 'ghost small', title: 'Zoom out', onclick: () => { const b = r.getBoundingClientRect(); zoomAt(1 / 1.2, b.width / 2, b.height / 2); } }, '−'), zoomLabel,
     h('button', { class: 'ghost small', title: 'Zoom in', onclick: () => { const b = r.getBoundingClientRect(); zoomAt(1.2, b.width / 2, b.height / 2); } }, '+'),
     h('button', { class: 'ghost small', title: 'Fit (F)', onclick: fit }, 'Fit'),
+    h('button', { class: 'ghost small', title: 'Add a coloured label box to group and annotate gear on this page', onclick: () => addShape() }, '▭ Label box'),
     traceBtn = h('button', { class: `ghost small trace-btn${traceOn ? ' on' : ''}`, title: 'Signal tracing (T): highlight everything upstream and downstream of the selected wire, pin, flag or block', onclick: () => setTrace(!traceOn) }, 'Trace'),
     lockBtn = h('button', { class: 'ghost small trace-btn', title: 'Lock trace (⇧T): keep this path lit while you select and edit other things', onclick: toggleTraceLock }, '🔓 Lock'),
     h('button', { class: 'ghost small', title: 'Undo (⌘Z)', onclick: () => onKey({ type: 'keydown', key: 'z', metaKey: true, preventDefault() {}, target: document.body }) }, 'Undo'),

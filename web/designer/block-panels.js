@@ -46,6 +46,16 @@ function snapshotPanel(comp, ctx) {
   for (let n = 1; n <= count; n++) if (!specs.has(`state.${n}`)) specs.set(`state.${n}`, { type: 'int', min: 0, max: 3, def: 0, decimals: 0 });
   const B = new Binder({ ...ctx, comp, specs }, root);
 
+  // In a control panel on the schematic (ctx.dragOut), snapshot buttons can be dragged out onto the
+  // canvas to drop a live, clickable readout there — a Load button keeps its match-state colour, a
+  // Save button follows write-protect. Same payload channel as a control monitor, with a snap kind.
+  const dragOut = (elm, kind, label, addr) => {
+    if (!ctx.dragOut) return elm;
+    elm.setAttribute('draggable', 'true');
+    elm.addEventListener('dragstart', e => { e.stopPropagation(); e.dataTransfer.setData('application/x-cc-monitor', JSON.stringify({ bind: `${comp.id}.${addr}`, label, kind })); e.dataTransfer.effectAllowed = 'copy'; });
+    elm.title = (elm.title ? elm.title + ' · ' : '') + 'Drag onto the schematic for a live button';
+    return elm;
+  };
   const saveBtns = [];
   const rows = Math.min(count, 8);
   const grid = h('div', { class: 'snap-grid', style: { gridTemplateRows: `repeat(${rows + 1}, auto)` } });
@@ -53,8 +63,8 @@ function snapshotPanel(comp, ctx) {
     grid.append(h('div', { class: 'snap-head', style: { gridColumn: col + 1 } }, h('span', {}, 'Load'), h('span', {}, 'Save')));
   }
   for (let n = 1; n <= count; n++) {
-    const load = h('button', { class: 'snap-btn load', title: 'Recall the values saved in this snapshot', onclick: () => fire(ctx, comp, `load.${n}`) }, `Load ${n}`);
-    const save = h('button', { class: 'snap-btn save', title: 'Store the current values in this snapshot', onclick: () => fire(ctx, comp, `save.${n}`) }, `Save ${n}`);
+    const load = dragOut(h('button', { class: 'snap-btn load', title: 'Recall the values saved in this snapshot', onclick: () => fire(ctx, comp, `load.${n}`) }, `Load ${n}`), 'snap-load', `Load ${n}`, `load.${n}`);
+    const save = dragOut(h('button', { class: 'snap-btn save', title: 'Store the current values in this snapshot', onclick: () => fire(ctx, comp, `save.${n}`) }, `Save ${n}`), 'snap-save', `Save ${n}`, `save.${n}`);
     saveBtns.push(save);
     const state = h('span', { class: 'snap-state' });
     B.watch(`state.${n}`, v => {
@@ -70,8 +80,8 @@ function snapshotPanel(comp, ctx) {
   if (lockable) B.watch('write_protect', v => setProtected(!!v)); else if (global) {/* global never locks */}
 
   const prevNext = h('div', { class: 'snap-prevnext' },
-    h('button', { class: 'gc-big small', title: 'Load the snapshot before the one showing now', onclick: () => fire(ctx, comp, 'load_previous') }, '◀ Prev'),
-    h('button', { class: 'gc-big small', title: 'Load the snapshot after the one showing now', onclick: () => fire(ctx, comp, 'load_next') }, 'Next ▶'));
+    dragOut(h('button', { class: 'gc-big small', title: 'Load the snapshot before the one showing now', onclick: () => fire(ctx, comp, 'load_previous') }, '◀ Prev'), 'snap-trigger', '◀ Prev', 'load_previous'),
+    dragOut(h('button', { class: 'gc-big small', title: 'Load the snapshot after the one showing now', onclick: () => fire(ctx, comp, 'load_next') }, 'Next ▶'), 'snap-trigger', 'Next ▶', 'load_next'));
 
   const last = h('div', { class: 'lcd' });
   B.watch('last', v => { last.textContent = Number(v) ? `Snapshot ${v}` : '—'; });
@@ -141,6 +151,28 @@ function snapDropList(ctx, members) {
     try { ctx.onEnrol(blk ? JSON.parse(blk).id : JSON.parse(mon).bind); } catch (err) { console.error(err); }
   });
   return wrap;
+}
+
+// A single snapshot button (Load N, Save N, or Prev/Next) as a live, clickable readout for the
+// schematic, built from the monitor's bind + kind. 'snap-load' keeps the match-state colour,
+// 'snap-save' follows write-protect, 'snap-trigger' is a plain momentary (Prev/Next).
+// ctx: { values, send }. Returns a small element with its own Binder bound to the live values.
+export function snapReadout(ctx, bind, kind, label) {
+  const [compId, ...rest] = String(bind).split('.');
+  const addr = rest.join('.');                       // load.3 | save.2 | load_next | load_previous
+  const n = Number(addr.split('.')[1]) || 0;
+  const comp = { id: compId, config: {} };
+  const root = h('div', { class: 'snap-readout' });
+  const specs = new Map();
+  if (kind === 'snap-load') specs.set(`state.${n}`, { type: 'int', min: 0, max: 3, def: 0, decimals: 0 });
+  if (kind === 'snap-save') specs.set('write_protect', { type: 'bool', def: false });
+  const B = new Binder({ values: ctx.values, send: ctx.send, comp, specs }, root);
+  const cls = kind === 'snap-save' ? 'snap-btn save' : kind === 'snap-load' ? 'snap-btn load' : 'gc-big small';
+  const btn = h('button', { class: cls, onclick: () => ctx.send({ t: 'set', addr: `${compId}.${addr}`, value: true }) }, label || addr);
+  if (kind === 'snap-load') B.watch(`state.${n}`, v => { v = Number(v) || 0; btn.dataset.state = v; btn.title = ['Nothing saved here yet', 'Recall this snapshot', 'Loaded, and every control still matches it', 'Loaded, but controls have changed since'][v]; });
+  if (kind === 'snap-save') B.watch('write_protect', v => { btn.disabled = !!v; btn.title = v ? 'This bank is write-protected' : 'Store the current values in this snapshot'; });
+  root.append(btn);
+  return root;
 }
 
 // ---------- Logic ----------

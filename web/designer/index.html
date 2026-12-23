@@ -104,9 +104,22 @@
   .schem-mon-x:hover { color: #f97066; }
   .schem-mon-body { padding: 8px; display: flex; justify-content: center; }
   .schem-mon-miss { color: #8b949e; font-size: 11px; text-align: center; }
+  .snap-readout { display: flex; justify-content: center; width: 100%; }
+  .snap-readout .snap-btn { width: 100%; }
   /* A control that can be dragged out of a control panel to make a monitor. */
   .mon-src[draggable="true"] { cursor: grab; }
   .cc-float-id[draggable="true"] { cursor: grab; }
+  .snap-btn[draggable="true"], .snap-prevnext button[draggable="true"] { cursor: grab; }
+  /* Label-box shapes on the schematic (drawn in SVG behind the blocks). */
+  .shape { cursor: move; }
+  .shape-rect { transition: stroke-width .1s; }
+  .shape.sel .shape-rect { stroke-dasharray: none; }
+  .shape-label { font: 600 14px ui-sans-serif, system-ui, sans-serif; pointer-events: none; user-select: none; }
+  .shape-handle { fill: #0d1117; stroke: #f79009; stroke-width: 2; cursor: nwse-resize; }
+  .shape-edit { width: 100%; box-sizing: border-box; font: 600 14px ui-sans-serif, system-ui, sans-serif; color: #11161c; background: #fff; border: 1px solid #f79009; border-radius: 4px; padding: 2px 5px; }
+  .shape-swatches { display: flex; flex-wrap: wrap; gap: 6px; }
+  .shape-swatch { width: 24px; height: 24px; border-radius: 6px; border: 2px solid transparent; cursor: pointer; padding: 0; }
+  .shape-swatch.on { border-color: #e6e8ec; box-shadow: 0 0 0 2px #0d1117, 0 0 0 3px #e6e8ec; }
   .cc-float-id[draggable="true"]:hover { text-decoration: underline dotted; }
   .mon-grip { position: absolute; top: 2px; right: 2px; font-size: 11px; color: #5b636e; cursor: grab; opacity: .5; }
   .mon-grip:hover { opacity: 1; color: #c9d1d9; }
