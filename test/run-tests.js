@@ -723,6 +723,21 @@ const state = JSON.parse(fs.readFileSync(path.join(DATA, 'state.json'), 'utf8'))
 ok(state.values['Stage.gain.4'] === -20 && state.drivers.Scenes.snapshots['1'], 'live values and snapshots are saved to disk');
 ok(state.values['MainLevel.gain'] === -10 && !('DanteOut.meter.1' in state.values), 'audio settings are saved; meters are not');
 
+// ---- schematic label boxes and live control readouts survive save/load ----
+{
+  const cur = await fetch(`${base}/api/design`).then(r => r.json());
+  const dd = { ...cur,
+    shapes: [{ id: 's1', x: 40, y: 60, w: 300, h: 180, fill: '#238636', text: 'Sanctuary rack', textColor: 'auto', page: 'main' }],
+    monitors: [...(cur.monitors || []), { id: 'mSnap', bind: 'Scenes.load.1', label: 'Load 1', kind: 'snap-load', ui: { x: 20, y: 20, page: 'main' } }] };
+  const dep = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(dd) }).then(r => r.json());
+  ok(dep.ok, 'deploy a design carrying a label-box shape and a snapshot-button readout');
+  const back = await fetch(`${base}/api/design`).then(r => r.json());
+  const s = (back.shapes || []).find(x => x.id === 's1');
+  ok(s && s.text === 'Sanctuary rack' && s.fill === '#238636' && s.w === 300, 'the label box survives save/load with its text, colour and size');
+  const mon = (back.monitors || []).find(x => x.id === 'mSnap');
+  ok(mon && mon.kind === 'snap-load' && mon.bind === 'Scenes.load.1', 'the snapshot-button readout survives save/load with its kind and binding');
+}
+
 // ---- done with the main server ----
 ws.close(); device.close();
 await new Promise(r => { proc.once('exit', r); proc.kill('SIGTERM'); setTimeout(r, 3000); });

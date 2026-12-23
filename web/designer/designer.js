@@ -420,7 +420,7 @@ function liveInput(addr, meta) {
 // What the schematic editor needs from the designer.
 const schematicApi = {
   get design() { return design; }, get live() { return live; }, get drivers() { return drivers; }, values,
-  h, field, text, select, check, toast, markDirty, configEditor, liveControls, makeComponent,
+  h, field, text, select, color, check, toast, markDirty, configEditor, liveControls, makeComponent,
   send: m => liveConn.send(m),
   tab: () => tab,
   pickImport: () => pickAndImport(blocksApi),
