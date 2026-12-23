@@ -122,7 +122,10 @@
   .shape-swatch.on { border-color: #e6e8ec; box-shadow: 0 0 0 2px #0d1117, 0 0 0 3px #e6e8ec; }
   .cc-float-id[draggable="true"]:hover { text-decoration: underline dotted; }
   .mon-grip { position: absolute; top: 2px; right: 2px; font-size: 11px; color: #5b636e; cursor: grab; opacity: .5; }
+  .mon-grip.inline { position: static; top: auto; right: auto; margin-left: 4px; flex: none; }
   .mon-grip:hover { opacity: 1; color: #c9d1d9; }
+  .mon-cell[draggable="true"] { cursor: grab; }
+  .st-val .mon-grip.inline { align-self: center; }
   .pin.pin-sel { stroke: #f79009; stroke-width: 4; }
   .flag { cursor: pointer; }
   .flag-stub { stroke: #667085; stroke-width: 1.4; }
