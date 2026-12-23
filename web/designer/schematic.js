@@ -7,7 +7,7 @@ import { DSP_KINDS, dspPins, dspConfig } from '/shared/dsp-schema.js';
 import { blockPanel, widget as controlWidget, snapReadout } from './block-panels.js';
 import { Binder } from './dsp-editors.js';
 import { renderProperties, dialog } from './properties.js';
-import { CAT, LOGIC_LABELS, catOf, controlsOf, logicPins, prettyName, typeWord } from './catalog.js';
+import { CAT, LOGIC_LABELS, catOf, controlsOf, logicPins, sacnPins, prettyName, typeWord } from './catalog.js';
 import { openPicker, closePicker } from './picker.js';
 import { flagKey, parseFlagKey, flagReport, setFlag, sequenceNames, freeSourceName, allFlags, norm } from '/shared/flags.js';
 
@@ -331,6 +331,7 @@ function allNodes() {
     const ui = n.obj.ui ||= {};
     let chosen = ui.pins;
     if (!chosen && n.type === 'logic') chosen = logicPins(n.obj.config?.kind || 'flipflop', n.obj.config);
+    if (!chosen && n.type === 'sacn') chosen = sacnPins(n.obj.config);
     const used = new Set(chosen || []);
     for (const w of d.wires) {
       if (w.from?.startsWith(n.id + '.')) used.add(w.from.slice(n.id.length + 1));

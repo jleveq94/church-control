@@ -443,7 +443,7 @@ const blocksApi = {
 function makeComponent(type) {
   const dspKind = type.startsWith('dsp-') ? type.slice(4) : null;
   const blockInfo = type.startsWith('block:') ? drivers.find(d => d.type === type) : null;
-  const base = blockInfo ? (blockInfo.prefix || (blockInfo.label.match(/[A-Za-z][A-Za-z0-9]*/g) || ['Device']).slice(0, 2).join('').slice(0, 14)) : dspKind ? DSP_KINDS[dspKind].prefix : ({ custom: 'Controls', 'tcp-device': 'Device', globalcache: 'iTach', 'qsys-core': 'QSYS', 'snapshot-bank': 'Snapshots', logic: 'Logic' }[type] || 'Item');
+  const base = blockInfo ? (blockInfo.prefix || (blockInfo.label.match(/[A-Za-z][A-Za-z0-9]*/g) || ['Device']).slice(0, 2).join('').slice(0, 14)) : dspKind ? DSP_KINDS[dspKind].prefix : ({ custom: 'Controls', 'tcp-device': 'Device', globalcache: 'iTach', 'qsys-core': 'QSYS', 'snapshot-bank': 'Snapshots', logic: 'Logic', sacn: 'Lights' }[type] || 'Item');
   let n = 1; while (base + n === 'Core' || design.components.some(c => c.id === `${base}${n}`) || design.stations.some(s => s.id === `${base}${n}`)) n++;
   const c = { id: `${base}${n}`, type, label: '', access: 'none', config: {} };
   if (type === 'custom') c.config.controls = [];
@@ -451,6 +451,7 @@ function makeComponent(type) {
   if (type === 'qsys-core') Object.assign(c.config, { host: '', port: 1710, user: '', password: '', components: '' });
   if (type === 'snapshot-bank') Object.assign(c.config, { count: 8, ramp: 0, mode: 'normal', members: [] });
   if (type === 'logic') Object.assign(c.config, { kind: 'flipflop' });
+  if (type === 'sacn') { Object.assign(c.config, { direction: 'receive', universe: 1, universes: 1, channels: 24, raw: false, priority: 100, fps: 30, nicAddress: '', host: '', sourceName: 'Church Control' }); c.access = 'external'; }
   if (blockInfo) { c.config.host = ''; if (blockInfo.connection?.port) c.config.port = blockInfo.connection.port; for (const st of blockInfo.settings || []) if (st.default != null) c.config[st.key] = st.default; c.access = 'external'; }
   if (type === 'globalcache') Object.assign(c.config, { host: '', port: 4998, model: 'itach-ip2cc', relays: [], irCommands: [], serialCommands: [], pollSeconds: 5, restoreOnReconnect: true, sequenceStep: 2 });
   if (dspKind) { Object.assign(c.config, dspConfig(dspKind, {})); c.access = 'external'; }
@@ -579,6 +580,28 @@ function configEditor(c) {
     if (cfg.kind === 'sequencer') box.append(h('div', { class: 'row' }, field('Steps', text(cfg, 'steps', { type: 'number', min: 1, max: 32 })), field('Seconds between steps', text(cfg, 'stepDelay', { type: 'number', min: 0 }))));
     if (cfg.kind === 'when') box.append(h('div', { class: 'row' }, field('Hour (0–23)', text(cfg, 'hour', { type: 'number', min: 0, max: 23 })), field('Minute', text(cfg, 'minute', { type: 'number', min: 0, max: 59 })), field('Lasts (min)', text(cfg, 'duration', { type: 'number', min: 0 }))),
       h('div', { class: 'note' }, 'Tick the days in its control panel (double-click it on the schematic) or wire its day pins.'));
+  }
+  if (c.type === 'sacn') {
+    const send = cfg.direction === 'send';
+    box.append(h('div', { class: 'row' },
+      field('Direction', select(cfg, 'direction', [['receive', 'Receive (a console into the design)'], ['send', 'Send (the design out to fixtures / a node)']], () => render()), send ? 'Streams the channels below out as sACN.' : 'Brings each DMX channel in as a live, read-only value.'),
+      field('First universe', text(cfg, 'universe', { type: 'number', min: 1, max: 63999 })),
+      field('Universes', text(cfg, 'universes', { type: 'number', min: 1, max: 8 }), 'Consecutive, from the first.')));
+    box.append(h('div', { class: 'row' },
+      field('Channels per universe', text(cfg, 'channels', { type: 'number', min: 1, max: 512 }), 'How many channel pins to make (1–512).'),
+      field('Raw DMX values', check(cfg, 'raw', () => render()), 'Off = 0–100 %. On = raw 0–255.'),
+      field('Lighting NIC (this Mac)', text(cfg, 'nicAddress', { placeholder: 'e.g. 10.20.20.31 — blank = default' }), 'The Mac mini\'s address on the lighting VLAN.')));
+    if (send) box.append(h('div', { class: 'row' },
+      field('sACN priority', text(cfg, 'priority', { type: 'number', min: 1, max: 200 }), 'Higher wins. A console usually sends at 100.'),
+      field('Frames / sec', text(cfg, 'fps', { type: 'number', min: 1, max: 44 })),
+      field('Destination IP', text(cfg, 'host', { placeholder: 'blank = multicast' }), 'Blank sends multicast; or a node\'s address for unicast.'),
+      field('Source name', text(cfg, 'sourceName', { placeholder: 'Church Control' }))));
+    const uni = Math.max(1, Math.min(8, Number(cfg.universe) || 1)), n = Math.max(1, Math.min(8, Number(cfg.universes) || 1));
+    const groups = Array.from({ length: n }, (_, i) => `239.255.${((uni + i) >> 8) & 255}.${(uni + i) & 255}`).join(', ');
+    box.append(h('div', { class: 'note' }, send
+      ? `Streaming universe ${Array.from({ length: n }, (_, i) => uni + i).join(', ')} to ${cfg.host ? cfg.host : `multicast (${groups})`} on UDP 5568. Wire or set the Channel pins; use Master and Blackout for the whole rig. Set the node's ports to these universes.`
+      : `Listening on universe ${Array.from({ length: n }, (_, i) => uni + i).join(', ')} (multicast ${groups}) on UDP 5568. Each channel appears as a read-only value; wire it into logic, gains or a panel. Highest sACN priority wins.`));
+    box.append(h('div', { class: 'note' }, 'The first 8 channels show as pins on the schematic — use "+ control pins" on the block for the rest. Double-click the block for all channels.'));
   }
   return box;
 }

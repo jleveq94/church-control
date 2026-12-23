@@ -5,6 +5,9 @@ import { fakeGlobalCache } from '../server/emulators/globalcache.js';
 import { fakeWattBox, fakeExtron, fakeShelly, fakePjlink, fakeSacnNode } from '../server/emulators/devices.js';
 import { prontoToGc } from '../server/drivers/globalcache.js';
 import * as snapshotDriver from '../server/drivers/snapshot.js';
+import * as sacnDriver from '../server/drivers/sacn.js';
+import { packet as sacnPacket, parse as sacnParse, multicastFor } from '../server/drivers/e131.js';
+import { Engine } from '../server/engine.js';
 import net from 'node:net';
 import dgram from 'node:dgram';
 import zlib from 'node:zlib';
@@ -738,6 +741,20 @@ ok(state.values['MainLevel.gain'] === -10 && !('DanteOut.meter.1' in state.value
   ok(mon && mon.kind === 'snap-load' && mon.bind === 'Scenes.load.1', 'the snapshot-button readout survives save/load with its kind and binding');
 }
 
+// ---- an sACN block deploys and exposes its channel controls ----
+{
+  const cur = await fetch(`${base}/api/design`).then(r => r.json());
+  const dd = { ...cur, components: [...cur.components,
+    { id: 'DmxIn', type: 'sacn', access: 'external', config: { direction: 'receive', universe: 5, universes: 1, channels: 12 } }] };
+  const dep = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(dd) }).then(r => r.json());
+  ok(dep.ok, `deploy a design with an sACN receive block${dep.ok ? '' : ': ' + JSON.stringify(dep.errors)}`);
+  wsSend({ t: 'sub', all: true });
+  ok(await waitFor(() => 'DmxIn.ch.1' in vals && 'DmxIn.active' in vals, 3000), 'its DMX channels show up as live controls on the Core (DmxIn.ch.1)');
+  const back = await fetch(`${base}/api/design`).then(r => r.json());
+  const comp = (back.components || []).find(c => c.id === 'DmxIn');
+  ok(comp && comp.type === 'sacn' && comp.config.channels === 12 && comp.config.direction === 'receive', 'the sACN block and its settings survive save/load');
+}
+
 // ---- done with the main server ----
 ws.close(); device.close();
 await new Promise(r => { proc.once('exit', r); proc.kill('SIGTERM'); setTimeout(r, 3000); });
@@ -880,6 +897,45 @@ console.log('Snapshot driver: write-protect, scene mode, auto-save');
     await sleep(120);
     ok(store.snapshots[1]['A.gain'] === 8, 'the loaded Global snapshot auto-saves after a change');
     drv.stop();
+  })();
+}
+
+console.log('sACN (E1.31) block: send and receive DMX over IP');
+{
+  // Wire format round-trips.
+  const d512 = Buffer.alloc(512); d512[0] = 255; d512[41] = 128;
+  const p = sacnParse(sacnPacket({ cid: '00112233445566778899aabbccddeeff', name: 'Desk', priority: 170, universe: 258, data: d512 }));
+  ok(p && p.universe === 258 && p.priority === 170 && p.name === 'Desk', 'an sACN packet round-trips its universe, priority and source name');
+  ok(p && p.data[0] === 255 && p.data[41] === 128 && p.startCode === 0, 'the DMX slots and start code survive the round-trip');
+  ok(multicastFor(1) === '239.255.0.1' && multicastFor(258) === '239.255.1.2', 'a universe maps to its E1.31 multicast group');
+
+  // Two live blocks over loopback: a Send block streams, a Receive block reads it back.
+  await (async () => {
+    const eng = new Engine();
+    const rx = eng.addComponent({ id: 'DmxIn', type: 'sacn', access: 'external' });
+    const tx = eng.addComponent({ id: 'DmxOut', type: 'sacn', access: 'external' });
+    rx.driver = sacnDriver.create(eng, rx, { direction: 'receive', universe: 30, channels: 6 }, { log() {}, state: {}, persist() {} });
+    tx.driver = sacnDriver.create(eng, tx, { direction: 'send', universe: 30, channels: 6, priority: 150, host: '127.0.0.1' }, { log() {}, state: {}, persist() {} });
+    rx.driver.start();
+    await sleep(80);
+    tx.driver.start();
+    ok(eng.getMeta('DmxIn.ch.1').mode === 'r' && eng.getMeta('DmxOut.ch.1').mode === 'rw', 'Receive channels are read-only; Send channels are writable');
+    eng.set('DmxOut.ch.1', 100);           // full
+    eng.set('DmxOut.ch.4', 25);            // quarter
+    await sleep(350);
+    ok(eng.getMeta('DmxIn.active').value === true && eng.getMeta('DmxIn.source').value === 'Church Control', 'the Receive block sees the stream and names the source');
+    ok(eng.getMeta('DmxIn.priority').value === 150, 'the received source keeps its sACN priority (not clamped to 100)');
+    ok(eng.getMeta('DmxIn.ch.1').value === 100 && eng.getMeta('DmxIn.ch.4').value === 25 && eng.getMeta('DmxIn.ch.2').value === 0, 'channel levels arrive on the matching Receive pins');
+    eng.set('DmxOut.master', 50);
+    await sleep(250);
+    ok(eng.getMeta('DmxIn.ch.1').value === 50, 'the Send master scales the whole stream');
+    eng.set('DmxOut.blackout', true);
+    await sleep(250);
+    ok(eng.getMeta('DmxIn.ch.1').value === 0, 'Blackout zeroes the stream');
+    tx.driver.stop();
+    await sleep(350);
+    ok(eng.getMeta('DmxIn.active').value === false, 'when the sender stops, the receiver drops the source');
+    rx.driver.stop();
   })();
 }
 
