@@ -313,6 +313,19 @@
   .lcd.err { color: #f85149; }
   .snap-chips { display: flex; flex-wrap: wrap; gap: 4px; } .snap-chip { background: #2b3038; color: #c9d1d9; border-radius: 10px; padding: 2px 8px; font-size: 11px; font-family: ui-monospace, Menlo, monospace; }
   .warn-line { color: #e3b341; font-size: 11.5px; }
+  /* Snapshot bank: editable drag-in member list */
+  .snap-drop { border: 1.5px dashed #3a414c; border-radius: 8px; padding: 6px; min-height: 52px; max-height: 190px; overflow-y: auto; background: #1b1f26; transition: border-color .12s, background .12s; }
+  .snap-drop.drop-hot { border-color: #3fb950; background: #16351f; box-shadow: inset 0 0 0 1px rgba(63,185,80,.5); }
+  .snap-drop-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 40px; text-align: center; color: #8b949e; pointer-events: none; }
+  .snap-drop-big { font-size: 12.5px; font-weight: 700; color: #adbac7; }
+  .snap-drop-sub { font-size: 10.5px; opacity: .8; }
+  .snap-drop-more { margin-top: 5px; text-align: center; color: #8b949e; font-size: 10.5px; opacity: .7; pointer-events: none; }
+  .snap-members { display: flex; flex-direction: column; gap: 3px; }
+  .snap-member { display: flex; align-items: center; gap: 6px; background: #22272e; border: 1px solid #2f3540; border-radius: 6px; padding: 3px 4px 3px 8px; }
+  .snap-member-name { color: #c9d1d9; font-family: ui-monospace, Menlo, monospace; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+  .snap-member-tag { color: #0d1117; background: #3fb950; border-radius: 9px; padding: 1px 7px; font-size: 9.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .4px; }
+  .snap-member-x { border: none; background: transparent; color: #8b949e; cursor: pointer; font-size: 13px; line-height: 1; padding: 2px 5px; border-radius: 5px; }
+  .snap-member-x:hover { background: #3a2029; color: #f85149; }
   /* Logic */
   .logic-row { display: flex; align-items: center; gap: 6px; justify-content: center; }
   .seq-steps { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 10px; }
