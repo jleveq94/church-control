@@ -434,20 +434,28 @@ export function widget(B, ctx, comp, id, name, label, compact = false) {
 function makeDraggable(node, id, name, label) {
   if (!node || typeof node.addEventListener !== 'function') return node;
   const bind = `${id}.${name}`;
-  const start = e => { e.dataTransfer.setData('application/x-cc-monitor', JSON.stringify({ bind, label: label || prettyName(name) })); e.dataTransfer.effectAllowed = 'copy'; };
-  const interactive = node.tagName === 'BUTTON' || /\b(tog|kn|fader|sel|radio|enum-row|gc-input)\b/.test(node.className || '') || !!node.querySelector?.('button,input,svg,.sw,.sel-btn');
+  const start = e => { if (e.dataTransfer) { e.dataTransfer.setData('application/x-cc-monitor', JSON.stringify({ bind, label: label || prettyName(name) })); e.dataTransfer.effectAllowed = 'copy'; } };
+  const mkGrip = (inline) => {
+    const g = h('span', { class: inline ? 'mon-grip inline' : 'mon-grip', title: 'Drag onto the schematic for a live readout — or onto a snapshot bank to add it' }, '\u283f');
+    g.setAttribute('draggable', 'true');
+    g.addEventListener('dragstart', e => { e.stopPropagation(); start(e); });
+    g.addEventListener('pointerdown', e => e.stopPropagation());
+    return g;
+  };
   node.classList.add('mon-src');
-  if (!interactive) {
-    node.setAttribute('draggable', 'true');
-    node.addEventListener('dragstart', start);
-  } else {
-    if (!node.style.position) node.style.position = 'relative';
-    const grip = h('span', { class: 'mon-grip', title: 'Drag onto the schematic for a live readout' }, '\u283f');
-    grip.setAttribute('draggable', 'true');
-    grip.addEventListener('dragstart', e => { e.stopPropagation(); start(e); });
-    grip.addEventListener('pointerdown', e => e.stopPropagation());
-    node.appendChild(grip);
+  // Status rows render with `display: contents` (no box of their own), so the row itself can't be
+  // grabbed. Make each cell draggable and drop a visible grip into a real (non-SVG) cell.
+  if (node.classList.contains('st-item')) {
+    const cells = [...node.children];
+    for (const c of cells) { c.setAttribute('draggable', 'true'); c.addEventListener('dragstart', start); c.classList.add('mon-cell'); }
+    const host = cells.reverse().find(c => c instanceof HTMLElement) || cells[0];
+    if (host) { if (!host.style.position) host.style.position = 'relative'; host.appendChild(mkGrip(true)); }
+    return node;
   }
+  const interactive = node.tagName === 'BUTTON' || /\b(tog|kn|fader|sel|radio|enum-row|gc-input)\b/.test(node.className || '') || !!node.querySelector?.('button,input,svg,.sw,.sel-btn');
+  if (!interactive) { node.setAttribute('draggable', 'true'); node.addEventListener('dragstart', start); }
+  if (!node.style.position) node.style.position = 'relative';
+  node.appendChild(mkGrip(false));
   return node;
 }
 function widget0(B, ctx, comp, id, name, label, compact = false) {

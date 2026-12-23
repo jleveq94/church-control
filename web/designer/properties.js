@@ -167,6 +167,25 @@ function blockFileSections(objs, info) {
   return out;
 }
 
+function sacnSections(objs) {
+  const send = objs.every(o => (o.config?.direction || 'receive') === 'send');
+  const props = [
+    cfgProp('direction', 'Direction', 'Receive brings a lighting console or node into the design as live, read-only channels. Send streams the design\'s channels out to fixtures or a node.', { type: 'select', choices: [['receive', 'Receive (console in)'], ['send', 'Send (out to fixtures)']], redraw: true, rebuild: true, get: o => o.config?.direction || 'receive' }),
+    cfgProp('universe', 'First Universe', 'The first sACN universe, 1–63999. Multicast group 239.255.<hi>.<lo> on UDP 5568.', { type: 'number', min: 1, max: 63999, placeholder: '1', redraw: true, rebuild: true, get: o => o.config?.universe ?? 1 }),
+    cfgProp('universes', 'Universes', 'How many consecutive universes, from the first (1–8). With more than one, channels are named ch.<universe>.<n>.', { type: 'number', min: 1, max: 8, placeholder: '1', redraw: true, rebuild: true, get: o => o.config?.universes ?? 1 }),
+    cfgProp('channels', 'Channels Per Universe', 'How many DMX channel pins to make, 1–512. The first 8 show on the schematic; add the rest with "+ control pins" on the block.', { type: 'number', min: 1, max: 512, placeholder: '24', redraw: true, rebuild: true, get: o => o.config?.channels ?? 24 }),
+    yesNo('raw', 'Raw DMX Values', 'No (default): channels are 0–100 %, so they wire straight into gains and faders. Yes: raw DMX values 0–255.', { redraw: true }),
+    cfgProp('nicAddress', 'Lighting NIC', 'The Mac mini\'s address on the lighting VLAN; sACN is sent and received on that port. Blank uses the default control port.', { type: 'text', placeholder: 'e.g. 10.20.20.31' }),
+  ];
+  if (send) props.push(
+    cfgProp('priority', 'sACN Priority', 'When more than one source sends the same universe, the highest priority wins (1–200). A console usually sends at 100; set this above or below it to choose who wins.', { type: 'number', min: 1, max: 200, placeholder: '100', get: o => o.config?.priority ?? 100 }),
+    cfgProp('fps', 'Frames / sec', 'How often to send each universe, 1–44 (sACN tops out at 44).', { type: 'number', min: 1, max: 44, placeholder: '30', get: o => o.config?.fps ?? 30 }),
+    cfgProp('host', 'Destination IP', 'Blank sends multicast (the sACN default). Enter a node\'s address to send straight to it (unicast).', { type: 'text', placeholder: 'blank = multicast' }),
+    cfgProp('sourceName', 'Source Name', 'The name this source announces on the network.', { type: 'text', placeholder: 'Church Control' }),
+  );
+  return [{ title: 'sACN Properties', props }];
+}
+
 function deviceSections(type, objs, ctx) {
   const info = ctx.drivers.find(d => d.type === type);
   if (type.startsWith('block:')) return blockFileSections(objs, info);
@@ -221,6 +240,7 @@ export function sectionsFor(nodes, ctx) {
   if (type.startsWith('dsp-')) out.push(...dspSections(type.slice(4), objs));
   else if (type === 'snapshot-bank') out.push(...snapshotSections(objs, ctx));
   else if (type === 'logic') out.push(...logicSections(objs));
+  else if (type === 'sacn') out.push(...sacnSections(objs));
   else out.push(...deviceSections(type, objs, ctx));
   out.push(graphicSection(objs, ctx), scriptSection(objs, ctx));
   return out;
