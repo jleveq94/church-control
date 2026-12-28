@@ -95,7 +95,7 @@ export function designComponents(design) {
   return out;
 }
 
-const fromSpec = (name, s) => ({ name, label: s.label || name, type: s.type, mode: s.mode || 'rw', min: s.min, max: s.max, units: s.units || '', choices: s.choices });
+const fromSpec = (name, s) => ({ name, label: s.label || name, type: s.type, mode: s.mode || 'rw', min: s.min, max: s.max, units: s.units || '', choices: s.choices, def: s.def ?? s.default, decimals: s.decimals });
 
 // The controls a component has: [{ name, label, type, mode, min, max, units, choices }].
 // Audio blocks come from the design (always current, even before deploy); others from the running
