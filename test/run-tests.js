@@ -13,6 +13,7 @@ import dgram from 'node:dgram';
 import zlib from 'node:zlib';
 import fs from 'node:fs';
 import { extractPdfText } from '../server/blocks/pdftext.js';
+import { styleChoices, resolveStyle, placeGroup, enrolPlan, minSize } from '../web/designer/readout-model.js';
 import { blankDraft, draftToProfile, draftToJson } from '../web/designer/block-gen.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -731,7 +732,8 @@ ok(state.values['MainLevel.gain'] === -10 && !('DanteOut.meter.1' in state.value
   const cur = await fetch(`${base}/api/design`).then(r => r.json());
   const dd = { ...cur,
     shapes: [{ id: 's1', x: 40, y: 60, w: 300, h: 180, fill: '#238636', text: 'Sanctuary rack', textColor: 'auto', page: 'main' }],
-    monitors: [...(cur.monitors || []), { id: 'mSnap', bind: 'Scenes.load.1', label: 'Load 1', kind: 'snap-load', ui: { x: 20, y: 20, page: 'main' } }] };
+    monitors: [...(cur.monitors || []), { id: 'mSnap', bind: 'Scenes.load.1', label: 'Load 1', kind: 'snap-load', ui: { x: 20, y: 20, page: 'main' } },
+      { id: 'mStyled', bind: 'Core.cpu', label: 'Load', look: 'plain', style: 'meter', color: '#58a6ff', textSize: 16, hideLabel: true, ui: { x: 40, y: 80, w: 200, h: 40, page: 'main' } }] };
   const dep = await fetch(`${base}/api/design`, { method: 'PUT', body: JSON.stringify(dd) }).then(r => r.json());
   ok(dep.ok, 'deploy a design carrying a label-box shape and a snapshot-button readout');
   const back = await fetch(`${base}/api/design`).then(r => r.json());
@@ -739,6 +741,30 @@ ok(state.values['MainLevel.gain'] === -10 && !('DanteOut.meter.1' in state.value
   ok(s && s.text === 'Sanctuary rack' && s.fill === '#238636' && s.w === 300, 'the label box survives save/load with its text, colour and size');
   const mon = (back.monitors || []).find(x => x.id === 'mSnap');
   ok(mon && mon.kind === 'snap-load' && mon.bind === 'Scenes.load.1', 'the snapshot-button readout survives save/load with its kind and binding');
+  const sent = dd.monitors.find(x => x.id === 'mStyled'), st = (back.monitors || []).find(x => x.id === 'mStyled');
+  ok(st && Object.keys(sent).every(k => JSON.stringify(st[k]) === JSON.stringify(sent[k])), 'a restyled readout survives save/load with its look, style, colour and size');
+}
+
+// ---- readouts: styles, group layout and what a snapshot bank accepts ----
+{
+  const gain = { type: 'float', min: -60, max: 12, units: 'dB', mode: 'rw' }, meter = { type: 'float', units: 'dB', mode: 'r' };
+  const mute = { type: 'bool', mode: 'rw' }, lamp = { type: 'bool', mode: 'r' }, fire = { type: 'trigger', mode: 'rw' };
+  const vals = (m, n) => styleChoices(m, n).map(c => c[0]);
+  ok(vals(gain, 'gain')[0] === 'fader' && vals(meter, 'meter.out')[0] === 'meter' && vals(lamp, 'ok')[0] === 'led' && vals(fire, 'load') .join() === 'button', 'each kind of control gets the style that suits it');
+  ok(!['fader', 'knob', 'button', 'momentary', 'auto'].some(s => vals(meter, 'meter.out').includes(s) || vals(lamp, 'ok').includes(s)), 'a read-only control is never offered a style you can operate');
+  ok(vals(mute, 'increase')[0] === 'momentary' && resolveStyle({}, mute, 'increase') === 'momentary', 'a ramp button is momentary, so a click can\'t leave it running');
+  ok(resolveStyle({ style: 'knob' }, lamp, 'ok') === 'auto' && resolveStyle({ look: 'plain', ui: {} }, gain, 'gain') === 'fader' && resolveStyle({ ui: {} }, gain, 'gain') === 'auto', 'a style that no longer fits the control falls back to a usual one');
+
+  const at = placeGroup([{ x: 0, y: 0, w: 60, h: 40 }, { x: 100, y: 0, w: 60, h: 40 }, { x: 0, y: 60, w: 60, h: 40 }]);
+  ok(JSON.stringify(at) === JSON.stringify([{ x: 0, y: 0, w: 60, h: 40 }, { x: 100, y: 0, w: 60, h: 40 }, { x: 0, y: 60, w: 60, h: 40 }]), 'a group keeps the layout it had in the control panel');
+  const min = minSize('meter'), tight = placeGroup(Array.from({ length: 30 }, (_, i) => ({ x: (i % 10) * 14, y: Math.floor(i / 10) * 20, sw: 12, w: min.w, h: min.h })));
+  ok(tight.every((a, i) => tight.every((b, j) => i >= j || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)), 'controls that had to grow never overlap');
+
+  const spec = { 'A.gain': gain, 'A.meter': meter, 'A.go': fire, 'B.ok': lamp }, of = id => Object.keys(spec).filter(k => k.startsWith(id + '.')).map(k => spec[k]);
+  const plan = enrolPlan(['C.x'], ['A.gain', 'A.meter', 'A.go', 'B', 'C.x'], b => spec[b], of);
+  ok(plan.add.join() === 'A.gain' && plan.members.join() === 'C.x,A.gain' && plan.readOnly.join() === 'A.meter,A.go,B' && plan.already.join() === 'C.x', 'a snapshot bank takes settings, and refuses statuses, meters, triggers and blocks with nothing to save');
+  ok(enrolPlan(['A.gain', 'C.x'], ['A'], b => spec[b], of).members.join() === 'C.x,A' && enrolPlan(['A'], ['A.gain'], b => spec[b], of).add.length === 0, 'a whole block in a bank covers its single controls');
+  ok(enrolPlan([], ['New.gain'], () => undefined, () => []).add.length === 1, 'a control from a block that isn\'t running yet can still be added');
 }
 
 // ---- an sACN block deploys and exposes its channel controls ----

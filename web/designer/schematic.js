@@ -6,6 +6,9 @@
 import { DSP_KINDS, dspPins, dspConfig } from '/shared/dsp-schema.js';
 import { blockPanel, widget as controlWidget, snapReadout } from './block-panels.js';
 import { Binder } from './dsp-editors.js';
+import { enableDragOut, parseDrag, dragging, MIME, PICK } from './drag-out.js';
+import { readoutBody } from './readouts.js';
+import { styleChoices, defaultStyle, resolveStyle, minSize, placeGroup, enrolPlan, canSnapshot } from './readout-model.js';
 import { renderProperties, dialog } from './properties.js';
 import { CAT, LOGIC_LABELS, catOf, controlsOf, logicPins, sacnPins, prettyName, typeWord } from './catalog.js';
 import { openPicker, closePicker } from './picker.js';
@@ -19,7 +22,8 @@ let clipboard = null;
 const undo = [], redo = [];
 const floats = new Map();     // open control panels: id -> {x,y}
 let monLayer = null;          // HTML overlay for control readouts (monitors), transformed with the view
-let selMon = null;            // selected monitor id
+let selMons = new Set();      // selected readouts (monitor ids)
+let activeFloat = null;       // the control panel last clicked in: { id, selectAll, clear }
 let selShape = null;          // selected label-box shape id
 let wrapEl = null, svgEl = null, vpEl = null, propsEl = null, libSearch = '';
 let nodesById = new Map(), wireEls = [];
@@ -202,12 +206,13 @@ function paintPages() {
 }
 
 // Move blocks to another page. Wires between them and blocks left behind become flags.
-function moveToPage(ids, to, { noUndo } = {}) {
+function moveToPage(ids, to, { noUndo, mons = [] } = {}) {
   ids = ids.filter(id => everyNode.has(id));
   if (!ids.length || to === curPage()) return;
   if (!noUndo) pushUndo();
   const moving = new Set(ids), d = api.design;
   for (const id of ids) { const n = everyNode.get(id); (n.obj.ui ||= {}).page = to; }
+  for (const m of mons) m.ui.page = to;
   const crosses = (a, b) => moving.has(a) !== moving.has(b) && everyNode.has(a) && everyNode.has(b) && pageOf(everyNode.get(a).obj) !== pageOf(everyNode.get(b).obj);
   let made = 0;
   for (const w of [...d.audioWires]) if (!w.flag && crosses(w.from, w.to)) { wireToFlags({ kind: 'audio', ref: w }, { quiet: true }); made++; }
@@ -394,6 +399,7 @@ function restore(json) {
   const s = JSON.parse(json), d = api.design;
   Object.assign(d, s);
   sel = new Set([...sel].filter(id => id === 'Core' || id === 'Global' || d.components.some(c => c.id === id) || d.stations.some(x => x.id === id)));
+  selMons = new Set([...selMons].filter(id => (d.monitors || []).some(m => m.id === id)));
   selWire = null; api.markDirty(); draw(); drawProps();
 }
 
@@ -454,11 +460,11 @@ function renameEverywhere(oldId, newId) {
   if (floats.has(oldId)) { floats.set(newId, floats.get(oldId)); floats.delete(oldId); }
 }
 
-function deleteNodes(ids) {
+function deleteNodes(ids, { noUndo } = {}) {
   const d = api.design;
   ids = ids.filter(id => id !== 'Core' && id !== 'Global');
   if (!ids.length) return;
-  pushUndo();
+  if (!noUndo) pushUndo();
   const gone = id => ids.includes(id);
   d.components = d.components.filter(c => !gone(c.id));
   d.stations = d.stations.filter(s => !gone(s.id));
@@ -528,6 +534,7 @@ function fit() {
   const r = svgEl.getBoundingClientRect();
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const n of nodes) { x0 = Math.min(x0, n.obj.ui.x); y0 = Math.min(y0, n.obj.ui.y); x1 = Math.max(x1, n.obj.ui.x + W); y1 = Math.max(y1, n.obj.ui.y + n.h); }
+  for (const m of monsHere()) { const c = monCard(m.id); if (!c) continue; x0 = Math.min(x0, m.ui.x); y0 = Math.min(y0, m.ui.y); x1 = Math.max(x1, m.ui.x + c.offsetWidth); y1 = Math.max(y1, m.ui.y + c.offsetHeight); }
   const z = Math.min(1.5, Math.max(0.2, Math.min((r.width - 80) / (x1 - x0), (r.height - 80) / (y1 - y0))));
   view.z = z; view.x = (r.width - (x1 - x0) * z) / 2 - x0 * z; view.y = (r.height - (y1 - y0) * z) / 2 - y0 * z;
   applyView();
@@ -835,7 +842,9 @@ function onDown(e) {
   const pin = e.target.closest('[data-pin]'), wire = e.target.closest('[data-wire]'), node = e.target.closest('[data-node]'), addPins = e.target.closest('[data-addpins]'), flag = e.target.closest('[data-flag]');
   const p = toWorld(e);
   closeFlagEditor();
-  clearMonSel();
+  activeFloat = null;
+  // Dragging a block that's selected along with readouts moves them together.
+  if (!e.shiftKey && !e.metaKey && !(node && !pin && !addPins && !flag && sel.has(node.dataset.node))) clearMonSel();
   clearShapeSel();
   if (flag) {
     const [id, ...fk] = flag.dataset.flag.split('|'), fkey = fk.join('|');
@@ -869,7 +878,7 @@ function onDown(e) {
     else if (!sel.has(id)) sel = new Set([id]);
     selWire = null;
     const before = snapshotState();
-    drag = { mode: 'move', p0: p, before, moved: false, starts: [...sel].map(sid => { const n = nodesById.get(sid); return n && { n, x: n.obj.ui.x, y: n.obj.ui.y }; }).filter(Boolean) };
+    drag = { mode: 'move', p0: p, before, moved: false, starts: [...sel].map(sid => { const n = nodesById.get(sid); return n && { n, x: n.obj.ui.x, y: n.obj.ui.y }; }).filter(Boolean), mons: selectedMons().map(m => ({ m, x: m.ui.x || 0, y: m.ui.y || 0 })) };
     for (const g of vpEl.querySelectorAll('.sn')) g.classList.toggle('sel', sel.has(g.dataset.node));
     drawProps();
     svgEl.setPointerCapture(e.pointerId);
@@ -877,7 +886,7 @@ function onDown(e) {
   }
   // empty canvas: marquee select
   if (!e.shiftKey) { sel.clear(); selWire = null; }
-  drag = { mode: 'marquee', p0: p, keep: new Set(sel) };
+  drag = { mode: 'marquee', p0: p, keep: new Set(sel), keepMons: new Set(selMons) };
   for (const g of vpEl.querySelectorAll('.sn')) g.classList.toggle('sel', sel.has(g.dataset.node));
   drawProps();
   svgEl.setPointerCapture(e.pointerId);
@@ -894,6 +903,7 @@ function onMove(e) {
     if (!drag.moved) return;
     const ids = new Set();
     for (const s of drag.starts) { s.n.obj.ui.x = snap(s.x + dx); s.n.obj.ui.y = snap(s.y + dy); s.n.g.setAttribute('transform', `translate(${s.n.obj.ui.x},${s.n.obj.ui.y})`); ids.add(s.n.id); }
+    shiftMons(drag.mons, snap(dx), snap(dy));
     refreshWires(ids);
     // over a page tab: let go to move the blocks to that page
     const tab = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-page-tab]');
@@ -932,6 +942,9 @@ function onMove(e) {
     m.setAttribute('x', x); m.setAttribute('y', y); m.setAttribute('width', w); m.setAttribute('height', hh); m.setAttribute('visibility', 'visible');
     sel = new Set(drag.keep);
     for (const n of nodesById.values()) if (n.obj.ui.x < x + w && n.obj.ui.x + W > x && n.obj.ui.y < y + hh && n.obj.ui.y + n.h > y) sel.add(n.id);
+    selMons = new Set(drag.keepMons);
+    for (const mo of monsHere()) { const c = monCard(mo.id); if (c && mo.ui.x < x + w && mo.ui.x + c.offsetWidth > x && mo.ui.y < y + hh && mo.ui.y + c.offsetHeight > y) selMons.add(mo.id); }
+    paintMonSel();
     for (const g of vpEl.querySelectorAll('.sn')) g.classList.toggle('sel', sel.has(g.dataset.node));
   }
 }
@@ -942,7 +955,7 @@ function onUp(e) {
   svgEl.classList.remove('wiring-audio', 'wiring-ctrl', 'wiring-from-in', 'wiring-from-out');
   if (d.mode === 'move' && d.moved) {
     pagesEl?.querySelectorAll('.page-tab.drop-hot').forEach(x => x.classList.remove('drop-hot'));
-    if (d.toPage) { for (const st of d.starts) { st.n.obj.ui.x = st.x; st.n.obj.ui.y = st.y; } moveToPage(d.starts.map(st => st.n.id), d.toPage); return; }
+    if (d.toPage) { for (const st of d.starts) { st.n.obj.ui.x = st.x; st.n.obj.ui.y = st.y; } shiftMons(d.mons, 0, 0); moveToPage(d.starts.map(st => st.n.id), d.toPage, { mons: d.mons.map(s => s.m) }); return; }
     undo.push(d.before); redo.length = 0; api.markDirty();
   }
   if (d.mode === 'marquee') { document.getElementById('cc-marquee')?.setAttribute('visibility', 'hidden'); drawProps(); }
@@ -1080,7 +1093,12 @@ function onKey(e) {
   if (e.key === 'Delete' || e.key === 'Backspace') {
     e.preventDefault();
     if (selShape) { removeShape(selShape); return; }
-    if (selMon) { removeMonitor(selMon); return; }
+    if (selMons.size) {
+      pushUndo();
+      const ids = [...sel];
+      removeMonitors([...selMons], { noUndo: true }); deleteNodes(ids, { noUndo: true });
+      return;
+    }
     if (selWire) {
       pushUndo();
       if (selWire.kind === 'audio') api.design.audioWires = api.design.audioWires.filter(w => w !== selWire.ref);
@@ -1092,7 +1110,11 @@ function onKey(e) {
   else if (mod && e.key.toLowerCase() === 'c') { copySel(); }
   else if (mod && e.key.toLowerCase() === 'v') { e.preventDefault(); paste(); }
   else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); copySel(); paste(); }
-  else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); sel = new Set(nodesById.keys()); draw(); drawProps(); }
+  else if (mod && e.key.toLowerCase() === 'a') {
+    e.preventDefault();
+    if (activeFloat && floats.has(activeFloat.id)) { activeFloat.selectAll(); return; }
+    sel = new Set(nodesById.keys()); selMons = new Set(monsHere().map(m => m.id)); draw(); drawProps();
+  }
   else if (e.key === 'f' || e.key === 'F') fit();
   else if (e.key === 'T' && e.shiftKey && !mod) { if (!traceOn) setTrace(true); toggleTraceLock(); }
   else if (e.key === 't' && !mod) setTrace(!traceOn);
@@ -1102,12 +1124,13 @@ function onKey(e) {
     const at = lastPointer && lastPointer.clientX >= r.left && lastPointer.clientX <= r.right && lastPointer.clientY >= r.top && lastPointer.clientY <= r.bottom ? lastPointer : { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
     quickAdd(at.clientX, at.clientY, toWorld(at));
   }
-  else if (e.key.startsWith('Arrow') && sel.size) {
+  else if (e.key.startsWith('Arrow') && (sel.size || selMons.size)) {
     e.preventDefault(); pushUndo();
     const step = e.shiftKey ? SNAP * 4 : SNAP, dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0, dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
     for (const id of sel) { const n = nodesById.get(id); if (n) { n.obj.ui.x += dx; n.obj.ui.y += dy; } }
+    for (const m of selectedMons()) { m.ui.x = (m.ui.x || 0) + dx; m.ui.y = (m.ui.y || 0) + dy; }
     api.markDirty(); draw();
-  } else if (e.key === 'Escape') { sel.clear(); selWire = null; clearMonSel(); clearShapeSel(); draw(); drawProps(); }
+  } else if (e.key === 'Escape') { activeFloat?.clear(); sel.clear(); selWire = null; clearMonSel(); clearShapeSel(); draw(); drawProps(); }
 }
 document.addEventListener('keydown', e => api && onKey(e));
 document.addEventListener('keyup', e => api && e.code === 'Space' && onKey(e));
@@ -1236,6 +1259,7 @@ function drawProps() {
   }
   if (selShape) { drawShapeProps(pad); return; }
   if (selFlag || selPins.length) { drawFlagProps(pad); return; }
+  if (!sel.size && selectedMons().length) { drawMonProps(pad); return; }
   if (!sel.size) {
     pad.append(h('h2', {}, 'Schematic'),
       h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Add blocks from the library, or double-click the canvas (or press /) and type what you want. Drag from a pin to wire it. Save to Core & Run runs the design on this Mac mini.'),
@@ -1244,7 +1268,7 @@ function drawProps() {
         ['Wire', 'drag pin → pin (it snaps to the nearest pin)'], ['Wire to the next free input', 'drop the wire anywhere on a block'], ['Wire every channel', 'hold Shift as you let go'],
         ['Insert into a wire', 'drop a library block on an audio wire'], ['Wire controls', '+ control pins on a block, then drag ■ → ■'], ['More actions', 'right-click a block, wire or the canvas'],
         ['Pan', 'scroll, or hold Space and drag'], ['Zoom', '⌘/Ctrl + scroll, or pinch'], ['Select several', 'drag a box, or Shift-click'],
-        ['Control panel', 'double-click a block'], ['Live readout on the canvas', 'drag a control — or a snapshot Load/Save button — out of a control panel onto the schematic'], ['Add to a snapshot', 'drag a control (or a whole block, by its panel title) onto a snapshot bank, or into its panel list'],
+        ['Control panel', 'double-click a block'], ['Live readout on the canvas', 'drag a control or status out of a control panel onto the schematic'], ['Several at once', `${PICK} controls in the panel, draw a box around them, or ⌘/Ctrl+A; then drag any one`], ['Restyle a readout', 'click it: label, style, size and colour are in this panel'], ['Add to a snapshot', 'drag a control (or a whole block, by its panel title) onto a snapshot bank, or into its panel list'],
         ['Label box', 'click "▭ Label box" to group gear under a coloured, labelled box; double-click it to rename'],
         ['Copy / paste / duplicate', '⌘C · ⌘V · ⌘D'], ['Undo / redo', '⌘Z · ⇧⌘Z'], ['Delete', 'Delete key'], ['Fit to screen', 'F'], ['Nudge', 'arrow keys'], ['Trace a signal', 'T, then select a wire, pin or block'],
       ].map(([a, b]) => h('tr', {}, h('td', {}, a), h('td', { class: 'muted' }, b)))),
@@ -1387,7 +1411,8 @@ const SHAPE_FILLS = ['#1f6feb', '#238636', '#8957e5', '#bb8009', '#cf222e', '#0f
 function shapeList() { const d = api.design; return Array.isArray(d.shapes) ? d.shapes : (d.shapes = []); }
 function shapePage(s) { const ps = pages(), id = s?.page; return ps.some(p => p.id === id) ? id : ps[0].id; }
 function shapeUniqueId() { let id; do { id = 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); } while (shapeList().some(s => s.id === id)); return id; }
-function shapeTextColor(s) { return s.textColor === 'light' ? '#eef2f6' : s.textColor === 'dark' ? '#10151b' : '#f4f7fa'; }
+// The fill is a faint tint over the light canvas, so dark text is the readable choice for 'auto'.
+function shapeTextColor(s) { return s.textColor === 'light' ? '#eef2f6' : '#10151b'; }
 function addShape(world) {
   pushUndo();
   const id = shapeUniqueId(), w = 260, hh = 160;
@@ -1476,77 +1501,228 @@ function drawShapeProps(pad) {
   pad.append(h('button', { class: 'ghost small danger', style: { marginTop: '12px' }, onclick: () => removeShape(s.id) }, 'Delete label box'));
 }
 
-// ---------- monitors: a live, operable readout of one control, dropped onto the schematic ----------
-// design.monitors = [{ id, bind: 'CompId.control', label, ui: { x, y, page } }]. Dragged out of a
-// block's control panel (see makeDraggable in block-panels.js). Rendered as HTML cards in monLayer,
-// which is transformed with the view so they track the blocks as you pan and zoom.
+// ---------- readouts ("monitors"): live, operable copies of controls, dropped onto the schematic ----------
+// design.monitors = [{ id, bind: 'CompId.control', label, kind?, look?: 'plain', style?, color?, textSize?,
+// hideLabel?, ui: { x, y, page, w?, h? } }]. Dragged out of a block's control panel (drag-out.js), one at a
+// time or as a group. Rendered as HTML in monLayer, which is transformed with the view so they track the
+// blocks as you pan and zoom. Styles and layout rules live in readout-model.js, drawing in readouts.js.
 function monList() { const d = api.design; return Array.isArray(d.monitors) ? d.monitors : (d.monitors = []); }
 function monPage(mo) { const ps = pages(), id = mo?.ui?.page; return ps.some(p => p.id === id) ? id : ps[0].id; }
+function monsHere() { const pg = curPage(); return monList().filter(m => m && m.bind && monPage(m) === pg); }
+function selectedMons() { return monsHere().filter(m => selMons.has(m.id)); }
 function monUniqueId() { let id; do { id = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); } while (monList().some(m => m.id === id)); return id; }
+const monCard = id => monLayer?.querySelector(`.schem-mon[data-mon="${CSS.escape(id)}"]`);
 function monSpec(meta) {
-  return { ...meta, def: meta.value ?? meta.def ?? (meta.type === 'bool' ? false : (meta.type === 'float' || meta.type === 'int') ? (meta.min ?? 0) : ''), decimals: meta.decimals ?? (meta.type === 'int' ? 0 : 1) };
+  return { ...meta, def: meta.value ?? meta.def ?? (meta.type === 'bool' ? false : (meta.type === 'float' || meta.type === 'int') ? (meta.min ?? 0) : ''), min: meta.min ?? 0, max: meta.max ?? 100, decimals: meta.decimals ?? (meta.type === 'int' ? 0 : 1) };
 }
+function splitBind(bind) { const [compId, ...rest] = String(bind).split('.'); return [compId, rest.join('.')]; }
+function bindMeta(bind) { return controlMeta(...splitBind(bind)); }
+function ctlLabel(compId, name) { const m = controlMeta(compId, name); return m?.label && m.label !== name ? m.label : prettyName(name).replace(/\bOk\b/, 'OK'); }
+
 function addMonitorAt(bind, label, p, kind) {
   pushUndo();
   const id = monUniqueId();
   monList().push({ id, bind, label, kind: kind || undefined, ui: { x: snap(p.x), y: snap(p.y), page: curPage() } });
-  selMon = id; api.markDirty(); drawMonitors();
-  api.toast(`Added a readout of ${label || bind}. Drag its header to move it; ✕ or Delete removes it.`);
+  selectMons([id]); api.markDirty(); drawMonitors();
+  api.toast(`Added a readout of ${label || bind}. Drag its header to move it; change its look in Properties; ✕ or Delete removes it.`);
 }
-function removeMonitor(id) {
-  const list = monList(), i = list.findIndex(m => m.id === id);
-  if (i < 0) return;
-  pushUndo(); list.splice(i, 1);
-  if (selMon === id) selMon = null;
-  api.markDirty(); drawMonitors();
+// Several controls at once: compact copies, laid out as they were in the control panel. p is where the
+// middle of the grabbed control lands (or the group's top left corner, when nothing was grabbed).
+function addMonitorGroup(items, p, grab = -1) {
+  const x0 = Math.min(...items.map(i => i.x)), y0 = Math.min(...items.map(i => i.y));
+  const rects = placeGroup(items.map(i => {
+    const [compId, name] = splitBind(i.bind), min = minSize(i.kind ? 'button' : defaultStyle(controlMeta(compId, name), name));
+    return { x: i.x - x0, y: i.y - y0, sw: i.w, w: Math.max(i.w, min.w), h: Math.max(i.h, min.h) };
+  }));
+  const g = rects[grab], ox = snap(p.x - (g ? g.x + g.w / 2 : 0)), oy = snap(p.y - (g ? g.y + g.h / 2 : 0));
+  pushUndo();
+  const ids = items.map((i, k) => {
+    const id = monUniqueId(), r = rects[k];
+    monList().push({ id, bind: i.bind, label: i.label, kind: i.kind || undefined, look: 'plain', ui: { x: ox + r.x, y: oy + r.y, w: r.w, h: r.h, page: curPage() } });
+    return id;
+  });
+  selectMons(ids); api.markDirty(); drawMonitors();
+  api.toast(`Added ${ids.length} readouts. They're selected: drag any one to move them together, or change their look in Properties.`);
 }
-function selectMon(id) { selMon = id; monLayer?.querySelectorAll('.schem-mon').forEach(c => c.classList.toggle('sel', c.dataset.mon === id)); }
-function clearMonSel() { if (selMon == null) return; selMon = null; monLayer?.querySelectorAll('.schem-mon.sel').forEach(c => c.classList.remove('sel')); }
+function removeMonitors(ids, { noUndo } = {}) {
+  const gone = new Set(ids);
+  if (!monList().some(m => gone.has(m.id))) return;
+  if (!noUndo) pushUndo();
+  api.design.monitors = monList().filter(m => !gone.has(m.id));
+  for (const id of gone) selMons.delete(id);
+  api.markDirty(); drawMonitors(); drawProps();
+}
+function paintMonSel() { monLayer?.querySelectorAll('.schem-mon').forEach(c => c.classList.toggle('sel', selMons.has(c.dataset.mon))); }
+// Select readouts and nothing else. Only touches classes, so a card isn't rebuilt under the pointer.
+function selectMons(ids) {
+  selMons = new Set(ids);
+  sel.clear(); selPins = []; selFlag = null; clearShapeSel();
+  const hadWire = selWire; selWire = null;
+  vpEl?.querySelectorAll('.sn.sel, .flag.sel, .pin.pin-sel').forEach(x => x.classList.remove('sel', 'pin-sel'));
+  if (hadWire) wireEls.forEach(x => x.vis.classList.remove('sel'));
+  paintMonSel(); drawProps();
+}
+function clearMonSel() { if (!selMons.size) return; selMons.clear(); paintMonSel(); }
+
 function drawMonitors() {
   if (!monLayer) return;
   monLayer.innerHTML = '';
-  const { h } = api, pg = curPage();
-  for (const mo of monList()) {
-    if (!mo || !mo.bind || monPage(mo) !== pg) continue;
-    const [compId, ...rest] = String(mo.bind).split('.');
-    const name = rest.join('.');
-    const isSnap = typeof mo.kind === 'string' && mo.kind.startsWith('snap-');
-    const meta = isSnap ? null : controlMeta(compId, name);
-    const label = mo.label || (meta ? (meta.label && meta.label !== name ? meta.label : prettyName(name)) : prettyName(name));
-    const card = h('div', { class: `schem-mon${selMon === mo.id ? ' sel' : ''}`, 'data-mon': mo.id, style: { left: `${mo.ui?.x || 0}px`, top: `${mo.ui?.y || 0}px` } });
-    const head = h('div', { class: 'schem-mon-head' },
-      h('span', { class: 'schem-mon-grip', title: 'Drag to move' }, '\u283f'),
-      h('span', { class: 'schem-mon-label', title: `${compId} · ${label}` }, label),
-      h('button', { class: 'schem-mon-x', title: 'Remove this readout', onclick: () => removeMonitor(mo.id) }, '\u2715'));
-    const bodyEl = h('div', { class: 'schem-mon-body' });
-    card.append(head, bodyEl);
-    const bankGone = isSnap && !everyNode.has(compId);
-    if (isSnap && !bankGone) {
-      try { bodyEl.append(snapReadout({ values: api.values, send: api.send }, mo.bind, mo.kind, label)); }
-      catch (e) { console.error(e); bodyEl.append(h('div', { class: 'schem-mon-miss' }, 'Could not show this button.')); }
-    } else if (!meta) bodyEl.append(h('div', { class: 'schem-mon-miss' }, bankGone || liveComp(compId) || compId === 'Core' || compId === 'Global' ? 'This control is gone.' : `${compId}: Save to Core & Run to show this.`));
-    else {
-      try {
-        const specs = new Map([[name, monSpec(meta)]]);
-        const comp = { id: compId, config: liveComp(compId)?.config || {} };
-        const B = new Binder({ values: api.values, send: api.send, comp, specs }, card);
-        bodyEl.append(controlWidget(B, { values: api.values, send: api.send, specs, comp }, comp, compId, name, label));
-      } catch (e) { console.error(e); bodyEl.append(h('div', { class: 'schem-mon-miss' }, 'Could not show this control.')); }
-    }
-    // Select on click (anywhere), move by dragging the header. Deltas are divided by the zoom.
-    card.addEventListener('pointerdown', () => selectMon(mo.id));
-    head.addEventListener('pointerdown', e => {
-      if (e.target.closest('.schem-mon-x')) return;
-      e.preventDefault(); e.stopPropagation(); selectMon(mo.id);
-      const ui = mo.ui ||= {}, before = snapshotState();
-      const sx = e.clientX, sy = e.clientY, x0 = ui.x || 0, y0 = ui.y || 0;
-      let moved = false;
-      const mv = ev => { if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 2) moved = true; ui.x = snap(x0 + (ev.clientX - sx) / view.z); ui.y = snap(y0 + (ev.clientY - sy) / view.z); card.style.left = `${ui.x}px`; card.style.top = `${ui.y}px`; };
-      const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); if (moved) { undo.push(before); redo.length = 0; api.markDirty(); } };
-      addEventListener('pointermove', mv); addEventListener('pointerup', up);
-    });
-    monLayer.append(card);
+  for (const mo of monsHere()) monLayer.append(monitorCard(mo));
+}
+function monitorCard(mo) {
+  const { h } = api;
+  const [compId, name] = splitBind(mo.bind);
+  const isSnap = typeof mo.kind === 'string' && mo.kind.startsWith('snap-');
+  const meta = isSnap ? null : controlMeta(compId, name);
+  const label = mo.label || ctlLabel(compId, name);
+  const plain = mo.look === 'plain', ui = mo.ui ||= {};
+  const card = h('div', { class: `schem-mon${plain ? ' plain' : ''}${ui.w || ui.h ? ' sized' : ''}${mo.color ? ' tinted' : ''}${selMons.has(mo.id) ? ' sel' : ''}`, 'data-mon': mo.id,
+    title: plain ? `${compId} · ${label}` : null, style: { left: `${ui.x || 0}px`, top: `${ui.y || 0}px`, width: ui.w ? `${ui.w}px` : '', height: ui.h ? `${ui.h}px` : '' } });
+  if (mo.color) card.style.setProperty('--ro-c', mo.color);
+  if (mo.textSize) card.style.setProperty('--ro-fs', `${mo.textSize}px`);
+  if (!plain) card.append(h('div', { class: 'schem-mon-head' },
+    h('span', { class: 'schem-mon-grip', title: 'Drag to move' }, '\u283f'),
+    h('span', { class: 'schem-mon-label', title: `${compId} · ${label}` }, label),
+    h('button', { class: 'schem-mon-x', title: 'Remove this readout', onclick: () => removeMonitors([mo.id]) }, '\u2715')));
+  const body = h('div', { class: 'schem-mon-body' });
+  card.append(body);
+  const miss = t => body.append(h('div', { class: 'schem-mon-miss', title: plain ? t : null }, plain ? `${label}: ${t}` : t));
+  const bankGone = isSnap && !everyNode.has(compId);
+  if (isSnap && !bankGone) {
+    try { body.append(snapReadout({ values: api.values, send: api.send }, mo.bind, mo.kind, label)); }
+    catch (e) { console.error(e); miss('Could not show this button.'); }
+  } else if (!meta) miss(bankGone || liveComp(compId) || compId === 'Core' || compId === 'Global' ? 'This control is gone.' : `${compId}: Save to Core & Run to show this.`);
+  else {
+    try {
+      const specs = new Map([[name, monSpec(meta)]]);
+      const comp = { id: compId, config: liveComp(compId)?.config || {} };
+      const B = new Binder({ values: api.values, send: api.send, comp, specs }, card);
+      const style = resolveStyle(mo, meta, name);
+      // The panel's own widgets don't shrink, so a size is only the least they get.
+      if (style === 'auto' && ui.h) { card.style.height = ''; card.style.minHeight = `${ui.h}px`; }
+      if (style === 'auto') body.append(controlWidget(B, { values: api.values, send: api.send, specs, comp }, comp, compId, name, label));
+      else {
+        const min = minSize(style), w = ui.w || (plain ? min.w : 148), hh = (ui.h || min.h) - (plain ? 0 : 24);
+        body.append(readoutBody(B, name, style, { label, showLabel: plain ? !mo.hideLabel : false, wide: w > hh }));
+        if (!ui.h) body.style.height = `${min.h + (plain ? 0 : 12)}px`;
+      }
+    } catch (e) { console.error(e); miss('Could not show this control.'); }
   }
+  // A compact button fills its readout, so it needs something else to move it by.
+  if (plain) card.append(h('span', { class: 'ro-handle', title: 'Drag to move' }, '\u283f'));
+  const corner = h('span', { class: 'ro-resize', title: 'Drag to resize' });
+  card.append(corner);
+  corner.addEventListener('pointerdown', e => startMonResize(e, mo, card));
+  card.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.target === corner || e.target.closest('.schem-mon-x')) return;
+    closePicker();
+    const live = !!e.target.closest('.schem-mon-body') && (!plain || !!e.target.closest('.ro-live, button, input, select, .kn-svg, .kn-val, .fd-track'));
+    if (e.metaKey || e.ctrlKey || (e.shiftKey && !live)) { // add to or take from the selection, without operating it
+      e.preventDefault(); e.stopPropagation();
+      if (!selMons.delete(mo.id)) selMons.add(mo.id);
+      paintMonSel(); drawProps();
+      card.addEventListener('click', ev => { ev.preventDefault(); ev.stopPropagation(); }, { capture: true, once: true });
+      return;
+    }
+    if (!selMons.has(mo.id)) selectMons([mo.id]);
+    if (!live) startMonMove(e, mo);
+  }, true);
+  card.addEventListener('contextmenu', e => { if (e.ctrlKey) e.preventDefault(); });
+  return card;
+}
+// Move every selected readout, and any blocks selected with them.
+function startMonMove(e, mo) {
+  e.preventDefault(); e.stopPropagation();
+  const before = snapshotState(), sx = e.clientX, sy = e.clientY, x0 = mo.ui.x || 0, y0 = mo.ui.y || 0;
+  const mons = selectedMons().map(m => ({ m, x: m.ui.x || 0, y: m.ui.y || 0 }));
+  const nodes = [...sel].map(id => nodesById.get(id)).filter(Boolean).map(n => ({ n, x: n.obj.ui.x, y: n.obj.ui.y }));
+  let moved = false;
+  const mv = ev => {
+    if (!moved && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) <= 3) return;
+    moved = true;
+    // Snap the one being dragged; the rest keep their distance from it.
+    const dx = snap(x0 + (ev.clientX - sx) / view.z) - x0, dy = snap(y0 + (ev.clientY - sy) / view.z) - y0;
+    shiftMons(mons, dx, dy);
+    for (const s of nodes) { s.n.obj.ui.x = snap(s.x + dx); s.n.obj.ui.y = snap(s.y + dy); s.n.g.setAttribute('transform', `translate(${s.n.obj.ui.x},${s.n.obj.ui.y})`); }
+    if (nodes.length) refreshWires(new Set(nodes.map(s => s.n.id)));
+  };
+  const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); if (moved) { undo.push(before); redo.length = 0; api.markDirty(); drawProps(); } };
+  addEventListener('pointermove', mv); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+}
+function shiftMons(starts, dx, dy) {
+  for (const s of starts) { s.m.ui.x = s.x + dx; s.m.ui.y = s.y + dy; const c = monCard(s.m.id); if (c) { c.style.left = `${s.m.ui.x}px`; c.style.top = `${s.m.ui.y}px`; } }
+}
+function startMonResize(e, mo, card) {
+  if (e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
+  const before = snapshotState(), sx = e.clientX, sy = e.clientY, w0 = card.offsetWidth, h0 = card.offsetHeight;
+  let moved = false;
+  const mv = ev => {
+    if (!moved && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) <= 2) return;
+    moved = true;
+    mo.ui.w = Math.max(24, snap(w0 + (ev.clientX - sx) / view.z)); mo.ui.h = Math.max(24, snap(h0 + (ev.clientY - sy) / view.z));
+    card.style.width = `${mo.ui.w}px`; card.style.height = `${mo.ui.h}px`;
+  };
+  const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); if (moved) { undo.push(before); redo.length = 0; api.markDirty(); drawMonitors(); drawProps(); } };
+  addEventListener('pointermove', mv); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+}
+
+// Properties of the selected readout, or of several together.
+const TINTS = ['#7ee787', '#3fb950', '#39c5cf', '#58a6ff', '#a371f7', '#f0883e', '#f85149', '#e6e8ec'];
+function drawMonProps(pad) {
+  const { h, field } = api;
+  const mons = selectedMons(), one = mons.length === 1 ? mons[0] : null;
+  if (!mons.length) return;
+  const same = get => { const v = get(mons[0]); return mons.every(m => get(m) === v) ? v : undefined; };
+  // Each visit to a field is one undo step, however many keys are pressed.
+  const edit = (input, set, ev = 'input') => {
+    let before = snapshotState();
+    input.addEventListener('focus', () => { before = snapshotState(); });
+    input.addEventListener(ev, () => {
+      if (before) { undo.push(before); if (undo.length > 80) undo.shift(); redo.length = 0; before = null; }
+      for (const m of mons) set(m, input); api.markDirty(); drawMonitors();
+    });
+    return input;
+  };
+  const now = fn => { pushUndo(); mons.forEach(fn); api.markDirty(); drawMonitors(); drawProps(); };
+  const pick = (value, options, set) => {
+    const s = h('select', { onchange: () => now(m => set(m, s.value)) }, value === undefined ? h('option', { value: '', selected: true, disabled: true }, '(mixed)') : null,
+      options.map(([v, l]) => h('option', { value: v, selected: v === value || null }, l)));
+    return s;
+  };
+  const number = (get, set, min, max) => edit(h('input', { type: 'number', min, max, placeholder: same(get) === undefined && mons.some(get) ? '(mixed)' : 'auto', value: same(get) ?? '' }),
+    (m, i) => { const v = Math.round(Number(i.value)); set(m, i.value !== '' && v >= min ? Math.min(max, v) : undefined); });
+
+  pad.append(h('h2', {}, one ? 'Readout' : `${mons.length} readouts`),
+    h('div', { class: 'muted', style: { marginBottom: '10px', fontSize: '13px' } }, one ? h('code', {}, one.bind) : 'Changes apply to all of them.',
+      h('div', { style: { marginTop: '4px' } }, 'A live copy of the control: change either one and the other follows.')));
+  if (one) {
+    const [id, name] = splitBind(one.bind);
+    pad.append(field('Label', edit(h('input', { value: one.label || '', placeholder: ctlLabel(id, name) }), (m, i) => { m.label = i.value; })));
+  }
+  pad.append(field('Look', pick(same(m => (m.look === 'plain' ? 'plain' : 'card')), [['card', 'Card with a title bar'], ['plain', 'Compact']], (m, v) => { if (v === 'plain') m.look = 'plain'; else delete m.look; }),
+    'Compact drops the title bar. Move it by its label or background, or by the ⠿ that shows when you point at it.'));
+  // Styles every selected readout can take. Snapshot buttons are always buttons.
+  const lists = mons.map(m => (m.kind ? [] : styleChoices(bindMeta(m.bind), splitBind(m.bind)[1])));
+  const styles = lists[0].filter(([v]) => lists.every(l => l.some(c => c[0] === v)));
+  if (styles.length > 1) pad.append(field('Style', pick(same(m => m.style || defaultStyle(bindMeta(m.bind), splitBind(m.bind)[1])), styles, (m, v) => { m.style = v; }), 'How the control is drawn. Wider than it is tall lays a fader or meter on its side.'));
+  pad.append(h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' } },
+    field('Width', number(m => m.ui.w, (m, v) => { if (v) m.ui.w = v; else delete m.ui.w; }, 24, 2000)),
+    field('Height', number(m => m.ui.h, (m, v) => { if (v) m.ui.h = v; else delete m.ui.h; }, 24, 2000))));
+  if (mons.some(m => !m.kind)) {
+    const cur = same(m => m.color || '');
+    pad.append(field('Colour', h('div', { class: 'shape-swatches' },
+      TINTS.map(c => h('button', { class: `shape-swatch${cur === c ? ' on' : ''}`, style: { background: c }, title: c, onclick: e => { e.preventDefault(); now(m => { m.color = c; }); } })),
+      edit(h('input', { type: 'color', value: cur || '#39c5cf', title: 'Custom colour' }), (m, i) => { m.color = i.value; }),
+      h('button', { class: 'ghost small', onclick: e => { e.preventDefault(); now(m => { delete m.color; }); } }, 'Default')), 'Colours the value, the lit state or the level.'));
+  }
+  pad.append(field('Text size', number(m => m.textSize, (m, v) => { if (v) m.textSize = v; else delete m.textSize; }, 8, 96)));
+  if (mons.some(m => m.look === 'plain' && !m.kind)) pad.append(field('Label shown', pick(same(m => (m.hideLabel ? 'no' : 'yes')), [['yes', 'Yes'], ['no', 'No']], (m, v) => { if (v === 'no') m.hideLabel = true; else delete m.hideLabel; })));
+  if (pages().length > 1) pad.append(field('Page', pick(curPage(), pages().map(p => [p.id, p.name]), (m, v) => { m.ui.page = v; })));
+  pad.append(h('div', { style: { display: 'flex', gap: '6px', marginTop: '12px', flexWrap: 'wrap' } },
+    one && everyNode.has(splitBind(one.bind)[0]) ? h('button', { class: 'ghost small', onclick: () => openFloat(splitBind(one.bind)[0]) }, `Open ${splitBind(one.bind)[0]}'s control panel`) : null,
+    h('button', { class: 'ghost small danger', onclick: () => removeMonitors(mons.map(m => m.id)) }, one ? 'Delete readout' : `Delete ${mons.length} readouts`)),
+    h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '10px' } }, `${PICK} readouts to select several.`));
 }
 
 // ---------- drag controls or whole blocks onto a snapshot bank to enrol them ----------
@@ -1561,26 +1737,24 @@ function snapBankAt(e) {
   return n && n.type === 'snapshot-bank' ? n : null;
 }
 function clearBankHot() { if (dropBankEl) { dropBankEl.classList.remove('drop-hot'); dropBankEl = null; } }
-function enrolInBank(bankNode, member) {
+// Add controls and whole blocks to a bank in one step. What can't go in is named, never dropped silently.
+function enrolInBank(bankNode, members) {
   if (bankNode.id === 'Global') { api.toast('The Global bank already holds every read/write control — nothing to add.', true); return; }
   const comp = api.design.components.find(c => c.id === bankNode.id);
   if (!comp) return;
-  const base = String(member).split('.')[0];
-  if (base === bankNode.id) { api.toast("A snapshot bank can't hold itself.", true); return; }
-  const src = everyNode.get(base);
-  if (src && src.type === 'snapshot-bank') { api.toast("A snapshot bank can't be added to another bank.", true); return; }
-  comp.config ||= {}; comp.config.members ||= [];
-  const members = comp.config.members;
-  if (members.includes(member)) { api.toast(`${member} is already in ${bankNode.id}.`); return; }
-  if (member.includes('.') && members.includes(base)) { api.toast(`${bankNode.id} already holds all of ${base}.`); return; }
+  const isBank = m => everyNode.get(String(m).split('.')[0])?.type === 'snapshot-bank';
+  if (members.every(isBank)) { api.toast("A snapshot bank can't hold itself or another bank.", true); return; }
+  comp.config ||= {};
+  const plan = enrolPlan((comp.config.members || []).filter(Boolean), members.filter(m => !isBank(m)), bindMeta, controlList);
+  const names = l => l.slice(0, 3).join(', ') + (l.length > 3 ? ` and ${l.length - 3} more` : '');
+  const no = plan.readOnly.length ? `${names(plan.readOnly)} can't be saved: a snapshot only holds settings you can change, not statuses, meters or triggers.` : '';
+  if (!plan.add.length) { api.toast(no || `${names(plan.already)} ${plan.already.length === 1 ? 'is' : 'are'} already in ${bankNode.id}.`, !!no); return; }
   pushUndo();
-  // Adding a whole block supersedes any single controls of it already listed.
-  if (!member.includes('.')) comp.config.members = members.filter(m => String(m).split('.')[0] !== base);
-  comp.config.members.push(member);
+  comp.config.members = plan.members;
   api.markDirty(); draw(); drawProps(); drawFloats();
-  const n = comp.config.members.length;
-  api.toast(`Added ${member}${member.includes('.') ? '' : ' (whole block)'} to ${bankNode.id} — ${n} item${n === 1 ? '' : 's'}.`);
+  api.toast(`Added ${names(plan.add)} to ${bankNode.id}.${no ? ` ${no}` : ''}`);
 }
+const canEnrol = items => items.some(i => !i.kind && canSnapshot(bindMeta(i.bind)));
 function removeFromBank(bankNode, member) {
   const comp = api.design.components.find(c => c.id === bankNode.id);
   if (!comp || !Array.isArray(comp.config?.members)) return;
@@ -1607,11 +1781,12 @@ function drawFloats() {
     const live = liveComp(id);
     let ed = null;
     if (!pos.list) {
-      const panelCtx = { values: api.values, send: api.send, live, controls: live ? null : controlsOf(api.design, api.live, id), dragOut: true };
+      const panelCtx = { values: api.values, send: api.send, live, controls: live ? null : controlsOf(api.design, api.live, id) };
       // A snapshot bank's panel gets an editable, drop-target member list (except the Global bank).
       if (n.type === 'snapshot-bank' && id !== 'Global') {
         panelCtx.onEnrol = m => enrolInBank(n, m);
         panelCtx.onRemove = m => removeFromBank(n, m);
+        panelCtx.canEnrol = canEnrol; panelCtx.metaOf = bindMeta;
       }
       try { ed = blockPanel(n, panelCtx); }
       catch (e) { console.error(e); ed = null; }
@@ -1623,6 +1798,16 @@ function drawFloats() {
     const head = h('div', { class: 'cc-float-head' }, idChip, h('span', { class: 'muted', style: { marginLeft: '6px', fontSize: '12px' } }, typeLabel(n) + (n.obj.label ? ` · ${n.obj.label}` : '')), h('span', { style: { flex: 1 } }),
       toggle, h('button', { class: 'ghost small', style: { marginLeft: '6px' }, onclick: () => { floats.delete(id); drawFloats(); } }, '✕'));
     const box = h('div', { class: `cc-float${ed || !pos.list ? ' dark' : ''}`, style: { left: pos.x + 'px', top: pos.y + 'px' } }, head, body);
+    if (ed) {
+      const out = enableDragOut(body, { id, sel: pos.sel ||= new Set(), offline: !live, labelOf: name => ctlLabel(id, name),
+        onPick: () => { activeFloat = { id, ...out }; },
+        onAdd: items => {
+          // beside the panel if there's room, otherwise in the middle of the view
+          const f = box.getBoundingClientRect(), v = svgEl.getBoundingClientRect(), room = v.right - f.right > 260;
+          addMonitorGroup(items, toWorld(room ? { clientX: f.right + 24, clientY: Math.max(f.top, v.top + 24) } : { clientX: v.left + v.width / 3, clientY: v.top + 60 }));
+        } });
+      box.append(out.bar);
+    }
     box.addEventListener('pointerdown', () => { if (wrapEl.lastElementChild !== box) wrapEl.append(box); }, true); // bring to front
     head.addEventListener('pointerdown', e => {
       if (e.target.tagName === 'BUTTON' || (e.target.closest && e.target.closest('.cc-float-id'))) return;
@@ -1693,6 +1878,9 @@ export function renderSchematic(main, theApi) {
   vpEl = el('g');
   svgEl.append(defs, vpEl);
   monLayer = h('div', { class: 'schem-mon-layer' });
+  // Scrolling over a readout pans and zooms like anywhere else. Its knobs never see the wheel, so
+  // scrolling across the schematic can't change a live level.
+  monLayer.addEventListener('wheel', e => { e.stopPropagation(); onWheel(e); }, { passive: false, capture: true });
   svgEl.addEventListener('pointerdown', onDown);
   svgEl.addEventListener('pointermove', onMove);
   svgEl.addEventListener('pointerup', onUp);
@@ -1716,13 +1904,15 @@ export function renderSchematic(main, theApi) {
   const clearHotWire = () => vpEl.querySelectorAll('.wire.drop-hot').forEach(x => x.classList.remove('drop-hot'));
   wrapEl.addEventListener('dragover', e => {
     const types = e.dataTransfer.types;
-    const isMon = types.includes('application/x-cc-monitor'), isBlk = types.includes('application/x-cc-block');
+    const isMon = types.includes(MIME), isBlk = types.includes('application/x-cc-block');
     if (isMon || isBlk) {
+      // Letting go over a control panel cancels: what landed there would be hidden under it.
+      if (e.target.closest?.('.cc-float')) { clearBankHot(); return; }
       e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
       // highlight a user snapshot bank under the pointer: drop there to enrol
       clearBankHot();
       const bank = snapBankAt(e);
-      if (bank && bank.id !== 'Global' && bank.g) { bank.g.classList.add('drop-hot'); dropBankEl = bank.g; }
+      if (bank && bank.id !== 'Global' && bank.g && (isBlk || !dragging.items || canEnrol(dragging.items))) { bank.g.classList.add('drop-hot'); dropBankEl = bank.g; }
       return;
     }
     if (!types.includes('application/x-cc-item')) return;
@@ -1733,19 +1923,22 @@ export function renderSchematic(main, theApi) {
   });
   wrapEl.addEventListener('dragleave', () => { clearHotWire(); clearBankHot(); });
   wrapEl.addEventListener('drop', e => {
-    const mon = e.dataTransfer.getData('application/x-cc-monitor');
+    const mon = e.dataTransfer.getData(MIME);
     const blk = e.dataTransfer.getData('application/x-cc-block');
     if (mon || blk) {
       e.preventDefault(); clearHotWire(); clearBankHot();
+      if (e.target.closest?.('.cc-float')) return;
       const bank = snapBankAt(e);
       if (blk) { // a whole block: only meaningful dropped on a bank
-        try { const m = JSON.parse(blk); if (bank) enrolInBank(bank, m.id); else api.toast('Drop a block on a snapshot bank to add all its controls.'); } catch (err) { console.error(err); }
+        try { const m = JSON.parse(blk); if (bank) enrolInBank(bank, [m.id]); else api.toast('Drop a block on a snapshot bank to add all its controls.'); } catch (err) { console.error(err); }
         return;
       }
-      try { const m = JSON.parse(mon);
-        // Dropping a snapshot button (kind snap-*) on another bank shouldn't enrol it; it's a readout.
-        if (bank && !m.kind) { enrolInBank(bank, m.bind); return; } // drop a control on a bank → enrol it
-        const p = toWorld(e); addMonitorAt(m.bind, m.label, { x: p.x - 72, y: p.y - 14 }, m.kind);
+      try {
+        const { items, grab } = parseDrag(mon), p = toWorld(e);
+        // On a bank: add the controls to it. Snapshot buttons (kind snap-*) can't go in one, so they land as readouts.
+        if (bank && items.some(i => !i.kind)) { enrolInBank(bank, items.filter(i => !i.kind).map(i => i.bind)); return; }
+        if (items.length === 1) addMonitorAt(items[0].bind, items[0].label, { x: p.x - 72, y: p.y - 14 }, items[0].kind);
+        else addMonitorGroup(items, p, grab);
       } catch (err) { console.error(err); }
       return;
     }

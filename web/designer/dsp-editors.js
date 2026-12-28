@@ -69,6 +69,8 @@ class Binder {
 }
 
 // ---------- widgets ----------
+// Marks an element as the control `name`, so it can be picked and dragged out of its panel (drag-out.js).
+const tag = (el, name, kind, label) => { el.dataset.ctl = name; if (kind) el.dataset.kind = kind; if (label) el.dataset.label = label; return el; };
 function knob(B, name, label, color = '#39c5cf') {
   const sp = B.spec(name); if (!sp) return h('div');
   const R = 20, cx = 28, cy = 26, a0 = 135, a1 = 405;
@@ -97,14 +99,16 @@ function knob(B, name, label, color = '#39c5cf') {
   svg.addEventListener('dblclick', () => B.set(name, sp.def));
   svg.addEventListener('wheel', e => { e.preventDefault(); B.set(name, valAt(sp, posOf(sp, Number(B.get(name))) - Math.sign(e.deltaY) * 0.01)); }, { passive: false });
   val.addEventListener('click', () => typeIn(val, B, name));
-  return box;
+  return tag(box, name);
 }
 
 function typeIn(anchor, B, name) {
   const sp = B.spec(name);
   const inp = h('input', { class: 'kn-input', value: String(B.get(name)) });
   anchor.replaceWith(inp); inp.focus(); inp.select();
+  let over = false; // Enter takes the box away, which also blurs it
   const done = commit => {
+    if (over) return; over = true;
     if (commit) { let v = inp.value.trim().toLowerCase(); let n = parseFloat(v); if (/k$/.test(v)) n *= 1000; if (Number.isFinite(n)) B.set(name, n); }
     inp.replaceWith(anchor);
   };
@@ -118,14 +122,14 @@ function sw(B, name, label, { invert = false, color = '#39c5cf', cls = '' } = {}
   const b = h('button', { class: `sw ${cls}` }, label);
   B.watch(name, v => { const on = invert ? !v : !!v; b.classList.toggle('on', on); b.style.setProperty('--sw', color); });
   b.addEventListener('click', () => B.set(name, !B.get(name)));
-  return b;
+  return tag(b, name);
 }
 
 function choice(B, name, labels) {
   const sp = B.spec(name);
   const sel = h('select', { class: 'dsel', onchange: e => B.set(name, e.target.value) }, (sp.choices || []).map((c, i) => h('option', { value: c }, labels?.[i] ?? c)));
   B.watch(name, v => { sel.value = v; });
-  return sel;
+  return tag(sel, name);
 }
 
 function meter(B, name, { height = 180, width = 12, label = '' } = {}) {
@@ -141,7 +145,7 @@ function meter(B, name, { height = 180, width = 12, label = '' } = {}) {
     peak.style.bottom = `${clamp(posOf(sp, hold), 0, 1) * 100}%`;
     peak.style.display = hold > sp.min + 0.5 ? 'block' : 'none';
   });
-  return label ? h('div', { class: 'mt-wrap' }, bar, h('div', { class: 'mt-label' }, label)) : bar;
+  return tag(label ? h('div', { class: 'mt-wrap' }, bar, h('div', { class: 'mt-label' }, label)) : bar, name);
 }
 
 function grMeter(B, name, { height = 150 } = {}) {
@@ -149,13 +153,13 @@ function grMeter(B, name, { height = 150 } = {}) {
   const fill = h('div', { class: 'gr-fill' });
   const bar = h('div', { class: 'gr', style: { height: height + 'px' } }, fill);
   B.watch(name, v => { fill.style.height = `${clamp(Number(v) / sp.max, 0, 1) * 100}%`; });
-  return h('div', { class: 'mt-wrap' }, bar, h('div', { class: 'mt-label' }, 'GR'));
+  return tag(h('div', { class: 'mt-wrap' }, bar, h('div', { class: 'mt-label' }, 'GR')), name);
 }
 
 function led(B, name, label, color = '#3fb950') {
   const d = h('span', { class: 'led' });
   B.watch(name, v => { d.style.background = v ? color : '#2b3038'; d.style.boxShadow = v ? `0 0 8px ${color}` : 'none'; });
-  return h('span', { class: 'led-wrap' }, d, label);
+  return tag(h('span', { class: 'led-wrap' }, d, label), name);
 }
 
 const SCALE = [12, 6, 0, -6, -12, -24, -40, -60];
@@ -179,7 +183,7 @@ function fader(B, name, { height = 260, label = '', meterName = null, muteName =
   track.addEventListener('dblclick', () => B.set(name, 0));
   val.addEventListener('click', () => typeIn(val, B, name));
   const row = h('div', { class: 'fd-row' }, marks, track, meterName ? meter(B, meterName, { height }) : null);
-  return h('div', { class: 'fd' }, label ? h('div', { class: 'kn-label' }, label) : null, row, val, muteName ? sw(B, muteName, 'MUTE', { color: '#f85149', cls: 'mute' }) : null);
+  return tag(h('div', { class: 'fd' }, label ? h('div', { class: 'kn-label' }, label) : null, row, val, muteName ? sw(B, muteName, 'MUTE', { color: '#f85149', cls: 'mute' }) : null), name);
 }
 
 // ---------- EQ math (same RBJ formulas as the engine) ----------
@@ -387,21 +391,21 @@ function crossDrag(el, B, gn, on, axis) {
   el.addEventListener('dblclick', () => B.set(gn, 0));
 }
 function crossCell(B, gn, on) {
-  const cell = h('td', { class: 'mx-x', title: 'Click: on/off · drag up/down: level · double-click: 0 dB' });
+  const cell = h('td', { class: 'mx-x', title: 'Click: on/off · drag up/down: level · double-click: 0 dB · to drag it out, ⌘/Ctrl-click it first' });
   const label = h('span');
   B.redrawOn([on, gn], () => { const v = B.get(on); cell.classList.toggle('on', !!v); const g = Number(B.get(gn)); label.textContent = v ? (Math.abs(g) < 0.05 ? '0' : g.toFixed(0)) : ''; });
   cell.append(label);
   crossDrag(cell, B, gn, on, 'y');
-  return cell;
+  return tag(cell, gn);
 }
 // A console-style send: label, level bar and value; lit when the send is on.
 function sendBar(B, gn, on, label) {
   const sp = B.spec(gn);
   const fill = h('div', { class: 'snd-fill' }), val = h('span', { class: 'snd-val' });
-  const el = h('div', { class: 'snd', title: 'Click: on/off · drag sideways: level · double-click: 0 dB' }, fill, h('span', { class: 'snd-name' }, label), val);
+  const el = h('div', { class: 'snd', title: 'Click: on/off · drag sideways: level · double-click: 0 dB · to drag it out, ⌘/Ctrl-click it first' }, fill, h('span', { class: 'snd-name' }, label), val);
   B.redrawOn([on, gn], () => { const v = !!B.get(on), g = Number(B.get(gn)); el.classList.toggle('on', v); fill.style.width = `${posOf(sp, g) * 100}%`; val.textContent = v ? (g <= sp.min ? '−∞' : (Math.abs(g) < 0.05 ? '0' : g.toFixed(0))) : 'off'; });
   crossDrag(el, B, gn, on, 'x');
-  return el;
+  return tag(el, gn);
 }
 
 // ---------- editors per block kind ----------
@@ -460,23 +464,23 @@ const EDITORS = {
       const up = () => { b.classList.remove('on'); B.set(name, false); };
       b.addEventListener('pointerdown', e => { b.setPointerCapture?.(e.pointerId); b.classList.add('on'); B.set(name, true); });
       b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up);
-      return b;
+      return tag(b, name);
     };
     const rampCol = ramp ? h('div', { class: 'kcol', style: { gap: '8px' } },
       hold('increase', '▲ Increase'), hold('decrease', '▼ Decrease'),
       knob(B, 'holdoff', 'Hold Off', C.out), knob(B, 'time', 'Time', C.out),
-      B.spec('step') ? h('div', { class: 'kn-label' }, 'Step ', (() => { const v = h('strong', {}, '0'); B.watch('step', x => { v.textContent = `${x ?? 0} / ${B.spec('step').max}`; }); return v; })()) : null) : null;
+      B.spec('step') ? h('div', { class: 'kn-label' }, 'Step ', (() => { const v = tag(h('strong', { class: 'ro-src' }, '0'), 'step'); B.watch('step', x => { v.textContent = `${x ?? 0} / ${B.spec('step').max}`; }); return v; })()) : null) : null;
     return h('div', { class: 'ed-grid one' }, section('Gain', C.out, row(fader(B, 'gain', { height: 240, muteName: 'mute' }), h('div', { class: 'kcol' }, sw(B, 'invert', 'Ø', { color: C.input, cls: 'big' }), h('div', { class: 'kn-label' }, 'Polarity')), rampCol)));
   },
   vad(B, comp) {
     // A big speech lamp, a confidence bar with the threshold marked on it, and the settings.
-    const lampEl = h('div', { class: 'vad-lamp' }, 'QUIET');
+    const lampEl = tag(h('div', { class: 'vad-lamp ro-src' }, 'QUIET'), 'voice');
     B.watch('voice', v => { lampEl.classList.toggle('on', !!v); lampEl.textContent = v ? 'SPEECH' : 'QUIET'; });
     const fill = h('div', { class: 'vad-fill' }), mark = h('div', { class: 'vad-mark' });
     B.watch('confidence', v => { fill.style.width = `${clamp(Number(v) || 0, 0, 100)}%`; });
     B.watch('threshold', v => { mark.style.left = `${clamp(Number(v) || 0, 0, 100)}%`; });
     const conf = h('div', { class: 'vad-conf', title: 'How sure the detector is that this is speech. Voice turns on when the bar passes the threshold mark.' }, fill, mark);
-    const confText = h('strong', {}, '0%'), floor = h('strong', {}, '—');
+    const confText = tag(h('strong', { class: 'ro-src' }, '0%'), 'confidence'), floor = tag(h('strong', { class: 'ro-src' }, '—'), 'noise_floor');
     B.watch('confidence', v => { confText.textContent = `${Math.round(Number(v) || 0)}%`; });
     B.watch('noise_floor', v => { floor.textContent = Number(v) <= -99 ? '—' : `${Number(v).toFixed(0)} dB`; });
     const knobs = [knob(B, 'threshold', 'Threshold', C.gate), knob(B, 'hold', 'Hold', C.gate), knob(B, 'min_level', 'Min level', C.gate)];
@@ -534,6 +538,7 @@ const EDITORS = {
         if (style === 'combo') {
           ctl = h('select', { class: 'rt-combo', onchange: e => B.set(name, Number(e.target.value)) }, Array.from({ length: ins + 1 }, (_, i) => h('option', { value: i }, inName(i))));
           B.watch(name, v => { ctl.value = String(Number(v) || 0); });
+          tag(ctl, name);
         } else {
           const label = h('div', { class: 'kn-label' });
           B.watch(name, v => { label.textContent = inName(Number(v) || 0); });
@@ -545,7 +550,7 @@ const EDITORS = {
     }
     const grid = h('table', { class: 'mx' }, h('tr', {}, h('th', {}), Array.from({ length: ins + 1 }, (_, i) => h('th', {}, inName(i)))));
     for (let o = 1; o <= outs; o++) {
-      const tr = h('tr', {}, h('th', {}, pinLabel(comp.config, 'out', o, `Out ${o}`)));
+      const tr = h('tr', {}, tag(h('th', { class: 'ro-src' }, pinLabel(comp.config, 'out', o, `Out ${o}`)), `select.${o}`));
       for (let i = 0; i <= ins; i++) {
         const cell = h('td', { class: 'mx-x' });
         B.watch(`select.${o}`, v => cell.classList.toggle('on', Number(v) === i));
@@ -605,12 +610,13 @@ export function globalCacheEditor(comp, ctx, live) {
       const btn = h('button', { class: 'gc-relay' }, h('div', { class: 'gc-relay-name' }, label), h('div', { class: 'gc-relay-state' }));
       B.watch(n, v => { btn.classList.toggle('on', !!v); btn.lastChild.textContent = v ? 'ON' : 'OFF'; });
       btn.addEventListener('click', () => B.set(n, !B.get(n)));
-      tile.append(btn, h('div', { class: 'gc-tile-foot' }, h('span', { class: 'kn-label' }, n), has(`${n}.pulse`) ? h('button', { class: 'sw tiny', onclick: () => ctx.send({ t: 'set', addr: `${comp.id}.${n}.pulse`, value: true }) }, 'PULSE') : null));
+      tag(btn, n);
+      tile.append(btn, h('div', { class: 'gc-tile-foot' }, h('span', { class: 'kn-label' }, n), has(`${n}.pulse`) ? tag(h('button', { class: 'sw tiny', onclick: () => ctx.send({ t: 'set', addr: `${comp.id}.${n}.pulse`, value: true }) }, 'PULSE'), `${n}.pulse`) : null));
       return tile;
     });
-    const seqState = h('span', { class: 'gc-seq-state' });
+    const seqState = tag(h('span', { class: 'gc-seq-state ro-src' }), 'sequence.state');
     B.watch('sequence.state', v => { seqState.textContent = v || ''; });
-    const trig = (n, label, cls) => h('button', { class: `gc-big ${cls}`, onclick: () => ctx.send({ t: 'set', addr: `${comp.id}.${n}`, value: true }) }, label);
+    const trig = (n, label, cls) => tag(h('button', { class: `gc-big ${cls}`, onclick: () => ctx.send({ t: 'set', addr: `${comp.id}.${n}`, value: true }) }, label), n);
     parts.push(section('Power sequence', '#3fb950',
       h('div', { class: 'gc-seq' }, trig('sequence.on', 'Power up', 'up'), trig('sequence.off', 'Power down', 'down'), knob(B, 'sequence.step', 'Step (s)', '#3fb950'),
         h('div', { class: 'kcol' }, led(B, 'sequence.running', 'Sequencing'), seqState)),
@@ -621,20 +627,20 @@ export function globalCacheEditor(comp, ctx, live) {
   const sensors = [...specs.keys()].filter(n => /^sensor\.\d+$/.test(n));
   if (sensors.length) parts.push(section('Sensors (contact closure in)', '#58a6ff', h('div', { class: 'gc-sensors' }, sensors.map(n => led(B, n, `${specs.get(n).label || n}`, '#58a6ff')))));
   const ir = [...specs.keys()].filter(n => n.startsWith('ir.'));
-  if (ir.length) parts.push(section('IR', '#db61a2', h('div', { class: 'gc-tiles' }, ir.map(n => h('button', { class: 'gc-big small', onclick: () => ctx.send({ t: 'set', addr: `${comp.id}.${n}`, value: true }) }, specs.get(n).label || n.slice(3))))));
+  if (ir.length) parts.push(section('IR', '#db61a2', h('div', { class: 'gc-tiles' }, ir.map(n => tag(h('button', { class: 'gc-big small', onclick: () => ctx.send({ t: 'set', addr: `${comp.id}.${n}`, value: true }) }, specs.get(n).label || n.slice(3)), n)))));
   if (has('serial.tx')) {
     const inp = h('input', { class: 'gc-input', placeholder: 'String to send, e.g. PWR ON\\r' });
-    const rx = h('code', { class: 'gc-rx' });
+    const rx = tag(h('code', { class: 'gc-rx ro-src' }), 'serial.rx');
     B.watch('serial.rx', v => { rx.textContent = v || '—'; });
     const cmds = [...specs.keys()].filter(n => n.startsWith('serial.') && !['serial.tx', 'serial.rx', 'serial.connected'].includes(n));
     parts.push(section('RS-232', '#a371f7',
       h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, led(B, 'serial.connected', ''), inp, h('button', { class: 'sw on', style: { '--sw': '#a371f7' }, onclick: () => { ctx.send({ t: 'set', addr: `${comp.id}.serial.tx`, value: inp.value }); } }, 'SEND')),
       h('div', { class: 'kn-label', style: { textAlign: 'left', margin: '6px 0' } }, 'Last reply: ', rx),
-      cmds.length ? h('div', { class: 'gc-tiles' }, cmds.map(n => h('button', { class: 'gc-big small', onclick: () => ctx.send({ t: 'set', addr: `${comp.id}.${n}`, value: true }) }, specs.get(n).label || n.slice(7)))) : null));
+      cmds.length ? h('div', { class: 'gc-tiles' }, cmds.map(n => tag(h('button', { class: 'gc-big small', onclick: () => ctx.send({ t: 'set', addr: `${comp.id}.${n}`, value: true }) }, specs.get(n).label || n.slice(7)), n))) : null));
   }
   root.append(h('div', { class: 'ed-grid gc' }, ...parts));
   return root;
 }
 
 // Building blocks shared with block-panels.js (snapshot, logic and device control panels).
-export { h, s as svgEl, Binder, knob, sw, choice, meter, led, fader, section, row, typeIn, fmt, unitLabel, posOf, valAt, clamp, C };
+export { h, tag, s as svgEl, Binder, knob, sw, choice, meter, led, fader, section, row, typeIn, fmt, unitLabel, posOf, valAt, clamp, C };

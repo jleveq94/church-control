@@ -3,8 +3,10 @@
 // the Snapshot Bank (Load / Save buttons, ramp time, match state), Logic blocks (a gate drawing with
 // its inputs and output lamp) and a laid-out panel for any other device, custom controls or the Core.
 // Before the design is deployed the panel still opens, with defaults, greyed out.
-import { dspEditor, globalCacheEditor, h, svgEl, Binder, knob, sw, choice, meter, led, fader, section, fmt, unitLabel, posOf, clamp, C } from './dsp-editors.js';
+import { dspEditor, globalCacheEditor, h, tag, svgEl, Binder, knob, sw, choice, meter, led, fader, section, fmt, unitLabel, posOf, clamp, C } from './dsp-editors.js';
 import { prettyName, isMeterish, LOGIC_LABELS, LOGIC_GATES } from './catalog.js';
+import { MIME, parseDrag, dragging } from './drag-out.js';
+import { canSnapshot } from './readout-model.js';
 
 // ctx: { values, send, live (running component or undefined), controls (design fallback list) }
 export function blockPanel(node, ctx) {
@@ -46,16 +48,9 @@ function snapshotPanel(comp, ctx) {
   for (let n = 1; n <= count; n++) if (!specs.has(`state.${n}`)) specs.set(`state.${n}`, { type: 'int', min: 0, max: 3, def: 0, decimals: 0 });
   const B = new Binder({ ...ctx, comp, specs }, root);
 
-  // In a control panel on the schematic (ctx.dragOut), snapshot buttons can be dragged out onto the
-  // canvas to drop a live, clickable readout there — a Load button keeps its match-state colour, a
-  // Save button follows write-protect. Same payload channel as a control monitor, with a snap kind.
-  const dragOut = (elm, kind, label, addr) => {
-    if (!ctx.dragOut) return elm;
-    elm.setAttribute('draggable', 'true');
-    elm.addEventListener('dragstart', e => { e.stopPropagation(); e.dataTransfer.setData('application/x-cc-monitor', JSON.stringify({ bind: `${comp.id}.${addr}`, label, kind })); e.dataTransfer.effectAllowed = 'copy'; });
-    elm.title = (elm.title ? elm.title + ' · ' : '') + 'Drag onto the schematic for a live button';
-    return elm;
-  };
+  // Dragged onto the schematic, these stay live, clickable buttons: a Load button keeps its
+  // match-state colour and a Save button follows write-protect (see snapReadout).
+  const dragOut = (elm, kind, label, addr) => tag(elm, addr, kind, label);
   const saveBtns = [];
   const rows = Math.min(count, 8);
   const grid = h('div', { class: 'snap-grid', style: { gridTemplateRows: `repeat(${rows + 1}, auto)` } });
@@ -83,7 +78,7 @@ function snapshotPanel(comp, ctx) {
     dragOut(h('button', { class: 'gc-big small', title: 'Load the snapshot before the one showing now', onclick: () => fire(ctx, comp, 'load_previous') }, '◀ Prev'), 'snap-trigger', '◀ Prev', 'load_previous'),
     dragOut(h('button', { class: 'gc-big small', title: 'Load the snapshot after the one showing now', onclick: () => fire(ctx, comp, 'load_next') }, 'Next ▶'), 'snap-trigger', 'Next ▶', 'load_next'));
 
-  const last = h('div', { class: 'lcd' });
+  const last = tag(h('div', { class: 'lcd' }), 'last');
   B.watch('last', v => { last.textContent = Number(v) ? `Snapshot ${v}` : '—'; });
   const members = (cfg.members || []).filter(Boolean);
   // When opened as a control panel on the schematic (ctx.onEnrol/onRemove provided), the "Holds"
@@ -121,7 +116,7 @@ function snapshotPanel(comp, ctx) {
 
 // The editable "Holds" list shown in a snapshot bank's control panel. Drop a control
 // (application/x-cc-monitor) or a whole block (application/x-cc-block) to enrol it; ✕ removes one.
-// ctx.onEnrol(member) and ctx.onRemove(member) do the work (dedup, undo and redraw live upstream).
+// ctx.onEnrol(members) and ctx.onRemove(member) do the work (dedup, undo and redraw live upstream).
 function snapDropList(ctx, members) {
   const wrap = h('div', { class: 'snap-drop' });
   if (!members.length) {
@@ -135,20 +130,21 @@ function snapDropList(ctx, members) {
       list.append(h('div', { class: 'snap-member' },
         h('code', { class: 'snap-member-name', title: m }, m),
         whole ? h('span', { class: 'snap-member-tag' }, 'whole block') : null,
+        !whole && !canSnapshot(ctx.metaOf?.(m)) ? h('span', { class: 'snap-member-tag off', title: 'A read-only status or a trigger has no setting to save. Remove it.' }, 'not saved') : null,
         h('span', { style: { flex: 1 } }),
         h('button', { class: 'snap-member-x', title: 'Remove from this bank', onclick: () => ctx.onRemove(m) }, '✕')));
     });
     wrap.append(list, h('div', { class: 'snap-drop-more' }, '＋ drag more controls or blocks here'));
   }
-  const accepts = e => [...e.dataTransfer.types].some(t => t === 'application/x-cc-monitor' || t === 'application/x-cc-block');
-  wrap.addEventListener('dragover', e => { if (!accepts(e)) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy'; wrap.classList.add('drop-hot'); });
+  const accepts = e => [...e.dataTransfer.types].some(t => t === MIME || t === 'application/x-cc-block');
+  wrap.addEventListener('dragover', e => { if (!accepts(e)) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy'; if (!dragging.items || ctx.canEnrol(dragging.items)) wrap.classList.add('drop-hot'); });
   wrap.addEventListener('dragleave', e => { if (!wrap.contains(e.relatedTarget)) wrap.classList.remove('drop-hot'); });
   wrap.addEventListener('drop', e => {
     const blk = e.dataTransfer.getData('application/x-cc-block');
-    const mon = e.dataTransfer.getData('application/x-cc-monitor');
+    const mon = e.dataTransfer.getData(MIME);
     if (!blk && !mon) return;
     e.preventDefault(); e.stopPropagation(); wrap.classList.remove('drop-hot');
-    try { ctx.onEnrol(blk ? JSON.parse(blk).id : JSON.parse(mon).bind); } catch (err) { console.error(err); }
+    try { ctx.onEnrol(blk ? [JSON.parse(blk).id] : parseDrag(mon).items.map(i => i.bind)); } catch (err) { console.error(err); }
   });
   return wrap;
 }
@@ -207,7 +203,7 @@ function gateSymbol(kind, inputs) {
 function lamp(B, name, label) {
   const d = h('div', { class: 'lamp' });
   B.watch(name, v => d.classList.toggle('on', !!v));
-  return h('div', { class: 'kcol' }, d, h('div', { class: 'kn-label' }, label));
+  return tag(h('div', { class: 'kcol lamp-col' }, d, h('div', { class: 'kn-label' }, label)), name);
 }
 function logicPanel(comp, ctx) {
   const cfg = comp.config || {};
@@ -221,7 +217,7 @@ function logicPanel(comp, ctx) {
   ensure('out', { type: 'bool', def: kind === 'not' || ['nand', 'nor', 'xnor'].includes(kind), mode: 'r' });
   const toggleIn = name => { ensure(name, { type: 'bool', def: false }); return sw(B, name, prettyName(name).replace(/^In /, 'In '), { color: '#d29922', cls: 'big' }); };
   const B = new Binder({ ...ctx, comp, specs }, root);
-  const pulse = (name, label) => h('button', { class: 'gc-big small', onclick: () => fire(ctx, comp, name) }, label);
+  const pulse = (name, label) => tag(h('button', { class: 'gc-big small', onclick: () => fire(ctx, comp, name) }, label), name);
   let ins = [], extra = [], symIns = 1;
   if (kind === 'flipflop') { ins = [pulse('toggle', 'Toggle'), pulse('set', 'Set'), pulse('reset', 'Reset')]; symIns = 3; }
   else if (kind === 'delay') {
@@ -279,12 +275,12 @@ function sequencerPanel(comp, ctx) {
   for (const k of ['running', 'loop']) if (!specs.has(k)) specs.set(k, { type: 'bool', def: k === 'loop' ? !!Number(cfg.loop) : false });
   if (!specs.has('step')) specs.set('step', { type: 'int', min: 0, max: n, def: 0, decimals: 0, mode: 'r' });
   const B = new Binder({ ...ctx, comp, specs }, root);
-  const btn = (name, label, title) => h('button', { class: 'gc-big small', title, onclick: () => fire(ctx, comp, name) }, label);
+  const btn = (name, label, title) => tag(h('button', { class: 'gc-big small', title, onclick: () => fire(ctx, comp, name) }, label), name);
   const status = h('div', { class: 'lcd' });
   B.redrawOn(['running', 'step'], () => { const r = B.get('running'), s = Number(B.get('step')) || 0; status.textContent = r ? `Running: step ${s || 1} of ${n}` : s ? `Stopped at step ${s}` : 'Idle'; });
   const steps = h('div', { class: 'seq-steps' });
   for (let i = 1; i <= n; i++) {
-    const l = h('div', { class: 'lamp' });
+    const l = tag(h('div', { class: 'lamp' }), `out.${i}`);
     B.watch(`out.${i}`, v => l.classList.toggle('on', !!v));
     const tile = h('div', { class: 'seq-step' },
       h('div', { class: 'seq-head' }, l, h('b', {}, `Step ${i}`), sw(B, `enable.${i}`, 'Use', { color: '#d29922' })),
@@ -317,7 +313,7 @@ function whenPanel(comp, ctx) {
   for (const k of ['enable', 'active']) if (!specs.has(k)) specs.set(k, { type: 'bool', def: k === 'enable' });
   if (!specs.has('next')) specs.set('next', { type: 'string', def: '', mode: 'r' });
   const B = new Binder({ ...ctx, comp, specs }, root);
-  const next = h('div', { class: 'lcd' });
+  const next = tag(h('div', { class: 'lcd' }), 'next');
   B.watch('next', v => { next.textContent = v || '—'; });
   const time = h('div', { class: 'lcd' });
   B.redrawOn(['hour', 'minute', 'duration'], () => {
@@ -425,38 +421,9 @@ function colorFor(base) {
   return '#39c5cf';
 }
 
-// One control, drawn by what it is. In a block's control panel (ctx.dragOut) each control can be
-// dragged onto the schematic to drop a live readout there; monitors render with ctx.dragOut off.
+// One control, drawn by what it is, and tagged so it can be dragged out of the panel (drag-out.js).
 export function widget(B, ctx, comp, id, name, label, compact = false) {
-  const node = widget0(B, ctx, comp, id, name, label, compact);
-  return ctx && ctx.dragOut ? makeDraggable(node, id, name, label) : node;
-}
-function makeDraggable(node, id, name, label) {
-  if (!node || typeof node.addEventListener !== 'function') return node;
-  const bind = `${id}.${name}`;
-  const start = e => { if (e.dataTransfer) { e.dataTransfer.setData('application/x-cc-monitor', JSON.stringify({ bind, label: label || prettyName(name) })); e.dataTransfer.effectAllowed = 'copy'; } };
-  const mkGrip = (inline) => {
-    const g = h('span', { class: inline ? 'mon-grip inline' : 'mon-grip', title: 'Drag onto the schematic for a live readout — or onto a snapshot bank to add it' }, '\u283f');
-    g.setAttribute('draggable', 'true');
-    g.addEventListener('dragstart', e => { e.stopPropagation(); start(e); });
-    g.addEventListener('pointerdown', e => e.stopPropagation());
-    return g;
-  };
-  node.classList.add('mon-src');
-  // Status rows render with `display: contents` (no box of their own), so the row itself can't be
-  // grabbed. Make each cell draggable and drop a visible grip into a real (non-SVG) cell.
-  if (node.classList.contains('st-item')) {
-    const cells = [...node.children];
-    for (const c of cells) { c.setAttribute('draggable', 'true'); c.addEventListener('dragstart', start); c.classList.add('mon-cell'); }
-    const host = cells.reverse().find(c => c instanceof HTMLElement) || cells[0];
-    if (host) { if (!host.style.position) host.style.position = 'relative'; host.appendChild(mkGrip(true)); }
-    return node;
-  }
-  const interactive = node.tagName === 'BUTTON' || /\b(tog|kn|fader|sel|radio|enum-row|gc-input)\b/.test(node.className || '') || !!node.querySelector?.('button,input,svg,.sw,.sel-btn');
-  if (!interactive) { node.setAttribute('draggable', 'true'); node.addEventListener('dragstart', start); }
-  if (!node.style.position) node.style.position = 'relative';
-  node.appendChild(mkGrip(false));
-  return node;
+  return tag(widget0(B, ctx, comp, id, name, label, compact), name);
 }
 function widget0(B, ctx, comp, id, name, label, compact = false) {
   const sp = B.spec(name);
