@@ -119,7 +119,14 @@ There are two ways to load it, both on the **Stations** tab:
 
 **A panel you set up from the app (auto-enroll)** — under **Crestron panels**, click **Add a Crestron panel** and send (or download) a one-time *bootstrap* project. From then on, whenever that panel powers on it reports to the Core and appears in the **Crestron panels** list; pick which station it shows from the dropdown there. Changing the station switches the panel live — you never load anything onto it again. This is the "plug it in and set it up in Church Control" flow.
 
-None of this has been tried on real Crestron hardware yet. If a panel shows "This panel's browser is too old", update its firmware.
+No Crestron processor is needed. On the panel, Application Mode must be **User Project** (not EMS).
+
+Two panel settings worth making for a screen that stays on all day, typed in Toolbox's Text Console or over SSH, then `reboot`. They come from [another TSW-1060 project's long-run testing](https://github.com/mikecirioli/crestron-ha-launcher), not from ours:
+
+- `BROWSERCACHE DISABLE` stops the panel's browser wearing out its SD card.
+- `STBYTO 0` keeps the screen from going to standby.
+
+None of this has been tried on real Crestron hardware yet. It has been run in Chromium 87 and 95, the browser versions reported for the TSW-1060, including starting with the Core off and restarting the Core. If a panel shows "This panel's browser is too old", update its firmware.
 
 ## Not in this build yet (next)
 

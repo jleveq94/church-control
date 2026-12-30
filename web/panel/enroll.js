@@ -7,6 +7,7 @@
   var f = document.getElementById('f');
   var msg = document.getElementById('msg'), t = document.getElementById('t'), s = document.getElementById('s');
   var current = null; // the station id framed right now, or null for the holding screen
+  var lastSeen = 0;   // when the framed station page was loaded or last heard from
 
   // Tell the on-panel shell (our parent) we're alive, so its "Core is gone" watchdog stays quiet.
   function beat(state) {
@@ -16,14 +17,19 @@
   // Relay the framed station page's own heartbeat up to the shell too.
   window.addEventListener('message', function (e) {
     var d = e.data;
-    if (d && d.cc === 'panel' && window.parent !== window) { try { window.parent.postMessage(d, '*'); } catch (err) {} }
+    if (!d || d.cc !== 'panel') return;
+    lastSeen = Date.now();
+    if (window.parent !== window) { try { window.parent.postMessage(d, '*'); } catch (err) {} }
   });
 
   function show(title, sub) { t.textContent = title; s.textContent = sub || ''; msg.style.display = 'flex'; }
   function hide() { msg.style.display = 'none'; }
 
+  // The station page beats every 10 s. If it goes quiet while the Core still answers us (it was caught
+  // half-loaded by a Core restart, say), nothing else would reload it: the shell only watches us.
   function frame(station) {
-    if (station === current) return;
+    if (station === current && !(station && Date.now() - lastSeen > 35000)) return;
+    lastSeen = Date.now();
     current = station;
     if (station) { hide(); f.style.display = 'block'; f.src = '/p/' + encodeURIComponent(station) + '?shell=ch5&t=' + Date.now(); }
     else { f.style.display = 'none'; f.src = 'about:blank'; }
