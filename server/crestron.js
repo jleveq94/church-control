@@ -64,7 +64,7 @@ export function projectName(stationId) {
   return `ChurchControl-${String(stationId).replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'Panel'}`;
 }
 
-const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+export const escHtml = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 /** A short random id for a panel's bootstrap project: 16 hex chars. */
 export function newToken() {
@@ -82,7 +82,7 @@ function frameShell({ coreUrl, url, title, subject, connectingMsg }) {
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>${esc(title)}</title>
+<title>${escHtml(title)}</title>
 <style>
 html, body { margin: 0; height: 100%; background: #0d0f13; overflow: hidden; color: #f2f4f8; font-family: "Helvetica Neue", Roboto, Arial, sans-serif; }
 #f { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; background: #0d0f13; }
@@ -94,7 +94,7 @@ html, body { margin: 0; height: 100%; background: #0d0f13; overflow: hidden; col
 </style></head>
 <body>
 <iframe id="f" allow="autoplay; fullscreen"></iframe>
-<div id="msg"><div class="dot"></div><div id="t">${esc(connectingMsg)}</div><small id="s"></small></div>
+<div id="msg"><div class="dot"></div><div id="t">${escHtml(connectingMsg)}</div><small id="s"></small></div>
 <script>
 (function () {
   var CFG = ${cfg};
@@ -154,11 +154,10 @@ export function enrollShellHtml({ coreUrl, token }) {
   });
 }
 
-/** Builds the .ch5z for a station. Returns { name, file: "<name>.ch5z", data: Buffer }. */
-export function buildCh5z({ coreUrl, station, stationName, when = new Date() }) {
-  const name = projectName(station);
+/** Packs one page as a .ch5z project. Returns { name, file: "<name>.ch5z", data: Buffer }. */
+export function packCh5z(name, html, when = new Date()) {
   const inner = zip([
-    { name: 'index.html', data: shellHtml({ coreUrl, station, stationName }) },
+    { name: 'index.html', data: html },
     { name: 'appui/', data: Buffer.alloc(0) },
     { name: 'appui/manifest', data: 'apptype:ch5' },
   ], when);
@@ -170,6 +169,12 @@ export function buildCh5z({ coreUrl, station, stationName, when = new Date() }) 
   return { name, file: `${name}.ch5z`, data: outer };
 }
 
+/** Builds the .ch5z for a station. Returns { name, file: "<name>.ch5z", data: Buffer }. */
+export function buildCh5z({ coreUrl, station, stationName, when = new Date() }) {
+  const name = projectName(station);
+  return packCh5z(name, shellHtml({ coreUrl, station, stationName }), when);
+}
+
 /**
  * Builds the bootstrap .ch5z for a panel: no station baked in. The panel frames the Core's /enroll
  * page for this token, so the Core can see the panel the moment it powers on and you assign it to a
@@ -177,17 +182,7 @@ export function buildCh5z({ coreUrl, station, stationName, when = new Date() }) 
  */
 export function buildBootstrapCh5z({ coreUrl, token, when = new Date() }) {
   const name = `ChurchControl-Panel-${String(token).replace(/[^A-Za-z0-9_-]+/g, '').slice(0, 16) || 'x'}`;
-  const inner = zip([
-    { name: 'index.html', data: enrollShellHtml({ coreUrl, token }) },
-    { name: 'appui/', data: Buffer.alloc(0) },
-    { name: 'appui/manifest', data: 'apptype:ch5' },
-  ], when);
-  const manifest = { projectname: `${name}.ch5`, modifiedtime: when.toISOString(), 'sha-256': crypto.createHash('sha256').update(inner).digest('hex') };
-  const outer = zip([
-    { name: `${name}.ch5`, data: inner },
-    { name: `${name}_manifest.json`, data: JSON.stringify(manifest) },
-  ], when);
-  return { name, file: `${name}.ch5z`, data: outer };
+  return packCh5z(name, enrollShellHtml({ coreUrl, token }), when);
 }
 
 // ---------- loading it onto a panel ----------
@@ -231,7 +226,7 @@ export async function sendToPanel({ host, port = 22, username, password, file, d
     s.end?.();
     const out = await exec('projectload');
     log.push(`projectload${out ? `: ${out}` : ''}`);
-    log.push('The panel is loading the project; it shows the station in a few seconds.');
+    log.push('The panel is loading the project. Give it up to a minute.');
     // Best-effort: note the panel's own host name so Church Control can label it. Not all firmware
     // answers `hostname`, so never let this fail the send.
     const host2 = probe ? await exec('hostname').then(h => h.split(/\s+/).pop()).catch(() => '') : '';

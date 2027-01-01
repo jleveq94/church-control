@@ -17,6 +17,7 @@ import { extractPdfText } from './blocks/pdftext.js';
 import { Emulator, DEFAULT_SOURCES, SOURCE_NAMES } from './emulator.js';
 import { advertise, localHostName, ipv4Addresses } from './discovery.js';
 import { buildCh5z, buildBootstrapCh5z, sendToPanel, newToken } from './crestron.js';
+import { buildCompanionCh5z } from './companion-surface.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Emulate mode (npm run emulate): no Mac mini, Dante or devices needed. Uses its own data folder.
@@ -284,6 +285,28 @@ async function api(req, res, p, url) {
       const r = await sendToPanel({ host, port: Number(body.port) || 22, username: String(body.username || 'admin'), password: String(body.password || ''), file: pkg.file, data: pkg.data });
       log(`Crestron: sent ${pkg.file} to ${host} (station ${st.id}, Core ${core})`);
       return sendJson(res, 200, { ...r, file: pkg.file, core });
+    } catch (e) {
+      log(`Crestron: sending to ${host} failed: ${e.message}`);
+      return sendJson(res, 200, { ok: false, error: e.message });
+    }
+  }
+  // A Crestron panel as a Bitfocus Companion surface: it talks to Companion itself, not to this Core.
+  if (p === '/api/crestron/companion' && m === 'GET') {
+    const q = url.searchParams;
+    const pkg = buildCompanionCh5z({ name: q.get('name'), host: q.get('companion'), cols: q.get('cols'), rows: q.get('rows') });
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${pkg.file}"`, 'Content-Length': pkg.data.length });
+    return res.end(pkg.data);
+  }
+  if (p === '/api/crestron/companion' && m === 'POST') {
+    const body = await readBody(req);
+    const host = String(body.host || '').trim();
+    if (!/^[A-Za-z0-9.:-]+$/.test(host)) return sendJson(res, 400, { ok: false, error: 'Type the panel\'s IP address or host name.' });
+    const pkg = buildCompanionCh5z({ name: body.name, host: body.companion, cols: body.cols, rows: body.rows });
+    if (body.companion && !pkg.options.host) return sendJson(res, 400, { ok: false, error: 'That isn\'t a valid address for Companion. Type an IP address, like 192.168.1.20.' });
+    try {
+      const r = await sendToPanel({ host, port: Number(body.port) || 22, username: String(body.username || 'admin'), password: String(body.password || ''), file: pkg.file, data: pkg.data });
+      log(`Crestron: sent ${pkg.file} to ${host} (Companion surface "${pkg.options.name}", Companion at ${pkg.options.host || 'set on the panel'})`);
+      return sendJson(res, 200, { ...r, file: pkg.file });
     } catch (e) {
       log(`Crestron: sending to ${host} failed: ${e.message}`);
       return sendJson(res, 200, { ok: false, error: e.message });

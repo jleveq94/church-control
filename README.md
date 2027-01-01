@@ -91,6 +91,7 @@ Without Dante Virtual Soundcard the audio engine reports "device not found" and 
 ## Testing with real gear
 
 - **Core health:** open Devices → Core in the designer, or the System page on the demo panel. On the Mac mini, set the two port addresses in Settings; `Core.nic1` and `Core.nic2` turn to NOT FOUND (and `Core.ok` goes off) if a cable or address is lost.
+- **A Crestron panel as a Companion surface:** Stations → **Companion surface…** turns a TSW panel into a Stream Deck on the wall (8 × 4 like an XL, or other sizes). The project runs on the panel and talks to Companion itself (Satellite protocol, WebSocket port 16623, Companion 3.5 or later), so it doesn't need Church Control running. The panel can use DHCP; Companion needs a fixed address. It appears in Companion under **Surfaces** once it connects, with live button images, hold and multi-touch, pages, brightness and PIN lock. To change Companion's address, or search the network for it, hold **Hold for setup** in the panel's bottom corner. Tested against Companion 5.1.5, not yet on a real panel.
 - **Projector or anything with a TCP protocol:** Devices → Add → TCP/UDP Device. Add command buttons such as `PWR ON\r`. Use the `tx` control in "Live controls" to send any string by hand and watch `rx` for replies.
 - **Companion:** use Companion's Q-SYS module pointed at the Mac mini's control IP, port 1710. Companion sees the Mac mini as a Q-SYS Core. Set the components you want visible to "External API" access. The `Core` status component is visible by default.
 
