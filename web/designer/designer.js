@@ -741,7 +741,8 @@ function renderStations(main) {
   pad.append(h('h3', { style: { marginTop: '22px' } }, 'Crestron panels'),
     h('div', { class: 'muted', style: { marginBottom: '8px' } },
       'Load a TSW panel once with a bootstrap project, and from then on it appears here whenever it\u2019s on. Pick which station it shows \u2014 you never reload the panel to change it. (Prefer a fixed station per panel instead? Use ', h('b', {}, 'Crestron\u2026'), ' on a station row above.)'),
-    h('button', { class: 'primary small', onclick: () => crestronAddDialog() }, '+ Add a Crestron panel'));
+    h('button', { class: 'primary small', onclick: () => crestronAddDialog() }, '+ Add a Crestron panel'), ' ',
+    h('button', { class: 'ghost small', title: 'Turn a Crestron panel into a Companion surface, like a Stream Deck', onclick: () => companionSurfaceDialog() }, 'Companion surface\u2026'));
   const panelsBox = h('div', { style: { marginTop: '10px' } });
   pad.append(panelsBox);
   renderCrestronPanels(panelsBox);
@@ -834,6 +835,38 @@ function crestronAddDialog() {
   const close = dialog(h, 'Add a Crestron panel', body, () => render());
 }
 
+// A Crestron panel as a Bitfocus Companion surface (a Stream Deck on the wall). It doesn't use this Core.
+function companionSurfaceDialog() {
+  const KEY = 'cc-companion-surface';
+  let was = {}; try { was = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { /* first time */ }
+  const inp = (v, attrs = {}) => h('input', { value: v ?? '', ...attrs });
+  const sizes = [['8x4', '8 \u00d7 4 (Stream Deck XL)'], ['5x3', '5 \u00d7 3 (Stream Deck)'], ['3x2', '3 \u00d7 2 (Stream Deck Mini)'], ['6x4', '6 \u00d7 4'], ['10x5', '10 \u00d7 5']];
+  const companion = inp(was.companion, { placeholder: '192.168.1.20' }), name = inp(was.name || 'Booth');
+  const grid = h('select', {}, sizes.map(([v, l]) => h('option', { value: v, selected: v === (was.grid || '8x4') }, l)));
+  const host = inp(was.host, { placeholder: '192.168.1.50' }), user = inp(was.username || 'admin'), pass = inp('', { type: 'password', placeholder: 'not saved' }), port = inp(was.port || 22, { type: 'number', style: { width: '80px' } });
+  const out = h('div', { class: 'muted', style: { marginTop: '8px', whiteSpace: 'pre-line' } });
+  const values = () => { const [cols, rows] = grid.value.split('x').map(Number); return { name: name.value.trim(), companion: companion.value.trim(), cols, rows }; };
+  const keep = () => localStorage.setItem(KEY, JSON.stringify({ companion: companion.value.trim(), name: name.value.trim(), grid: grid.value, host: host.value.trim(), username: user.value.trim(), port: Number(port.value) || 22 }));
+  const dl = h('button', { class: 'ghost small', onclick: () => { keep(); const a = h('a', { download: '', href: `/api/crestron/companion?${new URLSearchParams(values())}` }); document.body.append(a); a.click(); a.remove(); } }, 'Download .ch5z');
+  const go = h('button', { class: 'primary', onclick: async () => {
+    if (!host.value.trim()) { host.focus(); return; }
+    keep(); go.disabled = true; out.style.color = ''; out.textContent = `Sending to ${host.value.trim()}\u2026`;
+    try {
+      const r = await fetch('/api/crestron/companion', { method: 'POST', body: JSON.stringify({ ...values(), host: host.value.trim(), port: Number(port.value) || 22, username: user.value.trim() || 'admin', password: pass.value }) }).then(r => r.json());
+      out.style.color = r.ok ? '' : 'var(--bad, #c0392b)';
+      out.textContent = r.ok ? `Sent ${r.file}. In about a minute the panel appears in Companion under Surfaces.${r.log?.length ? '\n' + r.log.join('\n') : ''}` : r.error;
+    } catch (e) { out.style.color = 'var(--bad, #c0392b)'; out.textContent = `Couldn't reach the Core: ${e.message}`; }
+    go.disabled = false;
+  } }, 'Send to panel');
+  dialog(h, 'Crestron panel as a Companion surface', h('div', { style: { maxWidth: '640px' } },
+    h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Makes the panel a Companion surface, like a Stream Deck on the wall: live buttons, presses and pages. It connects to Companion by itself and keeps working when Church Control is off. Needs Companion 3.5 or later.'),
+    h('div', { class: 'row' }, field('Companion\u2019s IP address', companion, 'The computer that runs Companion. Give it a fixed address. Leave empty to type or search for it on the panel.'), field('Panel name', name, 'Shown in Companion. Give each panel its own name.'), field('Buttons', grid)),
+    h('h3', {}, 'Send over the network'),
+    h('div', { class: 'row' }, field('Panel IP address', host), field('Port', port), field('Panel user', user), field('Password', pass)),
+    h('div', {}, go), out,
+    h('h3', {}, 'Or load it by hand'), h('div', {}, dl, h('span', { class: 'muted', style: { marginLeft: '8px' } }, 'then load it with Crestron Toolbox.')),
+    h('div', { class: 'muted', style: { marginTop: '12px', fontSize: '13px' } }, 'The panel can use DHCP. This replaces whatever project is on it now. To change Companion\u2019s address later, hold \u201cHold for setup\u201d in the panel\u2019s bottom corner.')), () => {});
+}
 // Crestron TSW: build the CH5 shell for a station and send it to the panel
 function crestronDialog(s) {
   if (dirty) toast('Save to the Core first: the panel loads the station as the Core has it.', true, 5000);
